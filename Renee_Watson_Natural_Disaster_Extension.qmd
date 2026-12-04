@@ -1,0 +1,296 @@
+---
+title: "Natural disaster analysis -tidyverse"
+author: "Ziaul Hoque"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+vignette: >
+  %\VignetteIndexEntry{How to Use tidyverse, dplyr & knitr awesome Packages}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+This vignette shows how I will use step by step following "*`dplyr`*", "*`lubridate`*", *`"ggplot2"`* functions from the `tidyverse 2.0` package with a short analysis. I am using *`"scales"`* package for *`"dollar_format"`* function for formatting a vector. Also using *`"knitr"`* is a CRAN package, which used for Dynamic report generation in R.
+
+------------------------------------------------------------------------
+
+### tidyverse assignment apporach
+
+This dataset from kaggle, regarding an analytical investigation of worldwide natural disaster occurences documented between 2023 and 2025. Dataset contains important characteristics such the type of disaster, location, degree of severity, number of victims, financial losses, and emergency response timings are all captured here and also gives an opportunity to working with enormous numerical data.
+
+### Data Sources
+
+<https://github.com/CandySoftInc/DATA607-Assignment1-Natural-Disaster-Events/blob/main/synthetic_disaster_events_2025.csv>
+
+### Research Question
+
+How we can improve more awareness to people before any natural disaster happens and how we can prevent loss or degree of severity, number of victims through this analysis?
+
+### Codebase
+
+**Including all related library**
+
+```{r import relevant library}
+library(tidyverse)
+library(scales)
+library(knitr)
+```
+
+**Import Dataset**
+
+Here I am using "*`read_csv()`*" function for loading dataset into dataframe to clean and preparing a dataset by modifying columns through "*`mutate()`*" function into correct datatypes. Also using "*`as.Date()"`* function regarding date conversion and "*`factor()`*" function for encode as a vector.
+
+```{r loading dataset and preparing columns }
+data_file <- "synthetic_disaster_events_2025.csv"
+
+#Tidyverse: import using read_csv() (readr) 
+data <- read_csv(data_file, show_col_types = FALSE) |>
+  mutate(
+    date = as.Date(date),
+    disaster_type = factor(disaster_type),
+    location = factor(location),
+    aid_provided = factor(aid_provided, levels = c("No", "Yes")),
+    is_major_disaster = as.logical(is_major_disaster)
+  )
+
+cat("Rows:", nrow(data), "  Columns:", ncol(data))
+```
+
+Check Dataset Structure
+
+```{r inspect data structure}
+
+str(data)
+
+head(data)
+```
+
+**Dataset Overview**
+
+```{r dataset overview for events, economic loss, avg severity avg level & response time}
+overview <- tibble(
+  Measure = c(
+    "Number of events",
+    "Number of variables",
+    "Earliest event date",
+    "Latest event date",
+    "Total affected population",
+    "Total estimated economic loss",
+    "Average severity",
+    "Average response time (hours)"
+  ),
+  Value = c(
+    nrow(data),
+    ncol(data),
+    format(min(data$date, na.rm = TRUE), "%Y-%m-%d"),
+    format(max(data$date, na.rm = TRUE), "%Y-%m-%d"),
+    comma(sum(data$affected_population, na.rm = TRUE)),
+    dollar(sum(data$estimated_economic_loss_usd, na.rm = TRUE)),
+    round(mean(data$severity_level, na.rm = TRUE), 2),
+    round(mean(data$response_time_hours, na.rm = TRUE), 2)
+  )
+)
+kable(overview, caption = "Dataset overview")
+```
+
+**Event Frequency**
+
+Here, I am using *`"ggplot()"`* & *`"geom_col()"`* function regarding to visualize the graph for event frequency.
+
+```{r Disaster events by type}
+
+events_by_type <- data %>% count(disaster_type, sort = TRUE)
+ggplot(events_by_type, aes(y = reorder(disaster_type, n), x = n)) +
+  geom_col() + coord_flip() +
+  labs(y = NULL, x = "Number of events", title = "Disaster Events by Type")
+```
+
+Using *`"knitr()"`* function for represent data into a table format.
+
+```{r showing in table Disaster events by type}
+knitr::kable(events_by_type, col.names = c("Disaster type", "Events"))
+```
+
+**Economic loss**
+
+Using *`"summarize()"`* function to create a new data frame in new category.
+
+```{r economic loss mean, median value}
+loss_by_type <- data %>%
+  group_by(disaster_type) %>%
+  summarise(
+    events = n(),
+    total_loss_usd = sum(estimated_economic_loss_usd, na.rm = TRUE),
+    mean_loss_usd = mean(estimated_economic_loss_usd, na.rm = TRUE),
+    median_loss_usd = median(estimated_economic_loss_usd, na.rm = TRUE),
+    .groups = "drop"
+  ) %>% arrange(desc(total_loss_usd))
+
+ggplot(loss_by_type, aes(x = reorder(disaster_type, total_loss_usd), y = total_loss_usd)) +
+  geom_col() + coord_flip() + scale_y_continuous(labels = dollar_format()) +
+  labs(x = NULL, y = "Total estimated loss (USD)", title = "Estimated economic loss by disaster type")
+```
+
+```{r}
+knitr::kable(loss_by_type, digits = 0)
+```
+
+**Major-disaster summary**
+
+Using tidyverse "*`gorup_by()"`* function for grouping the data for analysis purpose.
+
+```{r amjor disaster summary}
+major_summary <- data %>%
+  group_by(is_major_disaster) %>%
+  summarise(
+    events = n(),
+    avg_severity = mean(severity_level, na.rm = TRUE),
+    avg_affected = mean(affected_population, na.rm = TRUE),
+    avg_loss_usd = mean(estimated_economic_loss_usd, na.rm = TRUE),
+    avg_response_hours = mean(response_time_hours, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(category = if_else(is_major_disaster == 1, "Major disaster", "Other disaster")) %>%
+  select(category, everything(), -is_major_disaster)
+knitr::kable(major_summary, digits = 2)
+```
+
+**Summary by location**
+
+```{r total affected people, economic loss & avg severity by location}
+location_summary <- data %>%
+  group_by(location) %>%
+  summarise(
+    events = n(),
+    total_affected = sum(affected_population, na.rm = TRUE),
+    total_loss_usd = sum(estimated_economic_loss_usd, na.rm = TRUE),
+    avg_severity = mean(severity_level, na.rm = TRUE),
+    .groups = "drop"
+  ) %>% arrange(desc(total_loss_usd))
+knitr::kable(location_summary, digits = 2)
+```
+
+
+## Vignette Extension - Renee Watson 
+
+### Introduction 
+
+This extension builds upon the original natural disaster analysis by examining emergency response times and aid provision across different levels of disaster severity. The goal is to demonstrate additional capabilities of the dplyr and ggplot2 packages using the existing dataset. 
+
+### Research Question
+
+How do emergency response times and aid provision vary by disaster severity? 
+
+### Examine Disaster Severity 
+
+```{r}
+# Examine the variables needed for the extension
+data %>%
+  select(severity_level, response_time_hours, aid_provided) %>%
+  head()
+
+# Examine the distribution of disaster severity
+data %>%
+  count(severity_level)
+
+# Examine whether aid was provided
+data %>%
+  count(aid_provided)
+
+# Summarize emergency response times
+summary(data$response_time_hours)
+```
+
+The dataset contains 20,000 disaster events with severity levels ranging from 1 to 10. Approximately 70.15% of disaster events received aid, and the average emergency response time was 36.37 hours. 
+
+### Create Disaster Severity Categories
+
+```{r}
+# Use mutate() and case_when() to classify disaster severity
+disaster_extended <- data %>%
+  mutate(
+    severity_category = case_when(
+      severity_level >= 1 & severity_level <= 3 ~ "Low",
+      severity_level >= 4 & severity_level <= 7 ~ "Moderate",
+      severity_level >= 8 & severity_level <= 10 ~ "High",
+      TRUE ~ NA_character_
+    )
+  )
+
+# Count disaster events in each severity category
+disaster_extended %>%
+  count(severity_category)
+```
+
+
+The mutate() function creates a new variable called severity__category, while the case_when() function assigns each disaster to a category based on its severity level. For this analysis, severity levels 1-3 are classified as low, 4-7 as moderate, and 8-10 as high. Moderate-severity disasters were the most common, with 8,005 events (40.03%), followed by high-severity disasters with 5,999 events (30%) and low-severity disasters with 5,996 events (29.98%).
+
+### Emergency Response Times by Disaster Severity
+
+```{r}
+# Calculate response time statistics by severity category
+response_summary <- disaster_extended %>%
+  group_by(severity_category) %>%
+  summarise(
+    Mean_Response = mean(response_time_hours, na.rm = TRUE),
+    Median_Response = median(response_time_hours, na.rm = TRUE),
+    Minimum_Response = min(response_time_hours, na.rm = TRUE),
+    Maximum_Response = max(response_time_hours, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Mean_Response))
+
+response_summary
+```
+
+
+The group_by() and summarise() functions are used to calculate the mean, median, minimum, and maximum emergency response times for each severity category. The arrange() function sorts the results from the longest to the shortest response time. Low-severity disasters had the longest average emergency response time at 36.64 hours, followed by high-severity disasters at 36.31 hours and moderate-severity disasters at 36.21 hours. The results how minimal differences in average response times across the there severity categories. 
+
+### Aid Provision by Disaster Severity
+
+```{r}
+# Count disasters by severity category and aid status
+# Calculate the percentage receiving or not receiving aid
+aid_summary <- disaster_extended %>%
+  count(severity_category, aid_provided) %>%
+  group_by(severity_category) %>%
+  mutate(Percentage = round(n / sum(n) * 100, 2)) %>%
+  ungroup()
+
+aid_summary
+```
+
+The count() function calculates the number of disaster events by severity category and aid status. The group_by() and mutate() functions are used to calculate the percentage of disasters that received or did not receive aid with each severity category. The ungroup() function removes the grouping after the calculations are completed. Moderate-severity disasters had the highest percentage of events receiving aid at 70.78%, followed by low-severity disasters at 70.35% and high severity disasters at 69.11%. Overall, the results show minimal differences in aid provision across the three severity categories. 
+
+### Distribution of Emergency Response Times by Severity
+
+```{r}
+# Create a boxplot comparing response times by severity
+ggplot(disaster_extended,
+       aes(x = severity_category,
+           y = response_time_hours,
+           fill = severity_category)) +
+  geom_boxplot() +
+  scale_x_discrete(limits = c("Low", "Moderate", "High")) +
+  labs(
+    title = "Emergency Response Times by Disaster Severity",
+    x = "Disaster Severity",
+    y = "Response Time (Hours)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+The ggplot() and geom_boxplot functions are used to visualize the distribution of emergency response times across the three severity categories. The scale_x_discrete() function arranges the categories from low to high severity while labs() adds a title and axis labels. The boxplot shows that emergency response times have similar distributions across all three disaster severity categories. The median response times range from approximately 36 to 37 hours, and the interquartile ranges are similar. Overall, there are minimal differences in emergency response times across the three severity categories.
+
+### Conclusion
+
+This extension demonstrated how to use additional Tidyverse functions to examine emergency response times and aid provision by disaster severity. The dplyr package was used to create severity categories, calculate summary statistics, and determine percentages, while the ggplot2 package was used to visualize the distribution of emergency response times. The results showed minimal differences in emergency response times and aid provision across the three severity categories.
