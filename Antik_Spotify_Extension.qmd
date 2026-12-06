@@ -1,0 +1,73 @@
+---
+title: "Antik_Spotify_Extension"
+author: "Antik Salimullah"
+format: html
+editor: visual
+---
+
+## Load Data 
+
+Loading the libraries and raw data from github.
+
+```{r}
+library(tidyverse)
+library(ggplot2)
+
+raw_data <- readr::read_csv("https://raw.githubusercontent.com/HaiderrX/CUNY-SPS-MSDS/refs/heads/main/DATA607/Tidyverse%20Assignments/spotify_top_charts_22.csv")
+```
+
+# Categorize danceability 
+
+The `mutate()` and `case_when()` functions are used to categorize songs into low, medium, and high danceability groups.
+
+```{r}
+spotify_extension <- raw_data %>%
+  select(track_name, danceability, weeks_on_chart) %>%
+  filter(!is.na(danceability), !is.na(weeks_on_chart)) %>%
+  mutate(danceability_group = case_when(
+    danceability < 0.5 ~ "Low",
+    danceability < 0.7 ~ "Medium",
+    TRUE ~ "High"
+  ))
+
+head(spotify_extension)
+```
+
+# Summarize the Data
+
+The `group_by()` and `summarise()` functions calculate the number of songs and average weeks on the chart for each danceability group.
+
+```{r}
+danceability_summary <- spotify_extension %>%
+  group_by(danceability_group) %>%
+  summarise(
+    total_songs = n(),
+    avg_weeks = mean(weeks_on_chart)
+  )
+
+danceability_summary
+```
+
+# Visualize the Results
+
+The `ggplot2` package is used to visualize the average number of weeks songs remain on the chart across the three danceability groups.
+
+```{r}
+ggplot(danceability_summary,
+       aes(x = factor(danceability_group,
+                      levels = c("Low", "Medium", "High")),
+           y = avg_weeks)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = round(avg_weeks, 1)),
+            vjust = -0.5) +
+  labs(
+    title = "Danceability and Chart Longevity",
+    x = "Danceability Group",
+    y = "Average Weeks on Chart"
+  ) +
+  theme_minimal()
+```
+
+# Conclusion
+
+The results show that songs with low danceability stayed on the Spotify charts longer on average than songs with medium or high danceability. This suggests that higher danceability does not necessarily translate to longer chart longevity. Other factors may contribute to how long a song remains popular.
