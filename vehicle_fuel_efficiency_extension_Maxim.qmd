@@ -1,0 +1,111 @@
+---
+title: "Vehicle Fuel Efficiency: Comparing 1999 and 2008"
+author: Maxim Arisov
+date: 12-06-26
+format: html
+editor: visual
+---
+
+## Introduction
+
+This is my Part 2 extension of Patricio Romero's vignette, *Exploring Vehicle Fuel Efficiency with Tidyverse*. His vignette explores the `mpg` dataset and calculates the difference between city and highway MPG. My extension asks a different question: **How did average city and highway fuel efficiency compare between the 1999 and 2008 vehicle models in this dataset?**
+
+The `mpg` dataset is included with `ggplot2` and contains 234 vehicle configurations from the 1999 and 2008 model years. These records are not a random sample of all vehicles, so the results describe this dataset only.
+
+## Load Packages and Data
+
+```{r}
+library(tidyverse)
+library(knitr)
+
+data("mpg", package = "ggplot2")
+view(mpg)
+```
+
+## Calculate Average MPG by Model Year
+
+I use `group_by()` and `summarise()` to calculate average city MPG and highway MPG for each model year. I also count the number of vehicle configurations in each year.
+
+```{r}
+year_summary <- mpg %>%
+  group_by(year) %>%
+  summarise(
+    vehicle_count = n(),
+    average_city_mpg = mean(cty),
+    average_highway_mpg = mean(hwy),
+    .groups = "drop"
+  )
+
+kable(year_summary, digits = 2,
+      caption = "Average Fuel Efficiency by Model Year")
+```
+
+## New Tidyverse Technique: `pivot_longer()`
+
+The original summary has separate columns for city and highway MPG. I use `pivot_longer()` from `tidyr` to put them into one column. This makes it easier to compare both types of MPG in a single graph.
+
+```{r}
+mpg_long <- year_summary %>%
+  select(year, average_city_mpg, average_highway_mpg) %>%
+  pivot_longer(
+    cols = c(average_city_mpg, average_highway_mpg),
+    names_to = "driving_type",
+    values_to = "average_mpg"
+  ) %>%
+  mutate(
+    driving_type = recode(
+      driving_type,
+      average_city_mpg = "City",
+      average_highway_mpg = "Highway"
+    )
+  )
+
+kable(mpg_long, digits = 2,
+      caption = "Tidy Data: Average MPG by Year and Driving Type")
+```
+
+## Visualization: Compare 1999 and 2008
+
+The grouped bar chart compares average city and highway MPG for the two model years.
+
+```{r}
+ggplot(mpg_long, aes(x = factor(year), y = average_mpg,
+                     fill = driving_type)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Average Vehicle Fuel Efficiency: 1999 vs. 2008",
+    x = "Model Year",
+    y = "Average Miles per Gallon (MPG)",
+    fill = "Driving Type"
+  ) +
+  theme_minimal()
+```
+
+## Compare the Changes
+
+I calculate how much average city and highway MPG changed from 1999 to 2008.
+
+```{r}
+change_summary <- year_summary %>%
+  summarise(
+    city_mpg_change = average_city_mpg[year == 2008] -
+      average_city_mpg[year == 1999],
+    highway_mpg_change = average_highway_mpg[year == 2008] -
+      average_highway_mpg[year == 1999]
+  )
+
+kable(change_summary, digits = 2,
+      caption = "Change in Average MPG from 1999 to 2008")
+```
+
+## Conclusion
+
+This extension compares the average fuel efficiency of vehicle configurations from 1999 and 2008. The summary table and bar chart show whether average city and highway MPG were higher or lower in 2008. The change table gives the size of each difference. These comparisons do not establish that all vehicles became more or less efficient, because the dataset contains selected vehicle configurations rather than a representative sample of the entire market.
+
+**New work added:** I used `group_by()` and `summarise()` to compare model years, `pivot_longer()` to reshape the summary into tidy format, and `geom_col()` to visualize city and highway MPG side by side. This is different from the original vignette's calculation of highway minus city MPG for individual vehicles.
+
+## References
+
+- Romero, Patricio. (2026). *Exploring Vehicle Fuel Efficiency with Tidyverse*. [Original classmate vignette](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/vehicle_fuel_efficiency_tidyverse.qmd).
+- Wickham, H., Chang, W., Henry, L., et al. `ggplot2` package, built-in `mpg` dataset. The dataset's fuel economy information originates from the U.S. Environmental Protection Agency.
+- Google Deep Mind. (2026). Gemini 3 Flash \[Large language model\]. \[[https://gemini.google.com.%5D(https://gemini.google.com/](https://gemini.google.com.%5D(https://gemini.google.com/)%7B.uri%7D) Accessed December 6th, 2026.
