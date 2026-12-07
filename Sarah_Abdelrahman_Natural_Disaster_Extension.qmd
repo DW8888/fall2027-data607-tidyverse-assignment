@@ -1,0 +1,372 @@
+---
+title: "Spatiotemporal Analysis of Natural Disaster Patterns Using Tidyverse"
+subtitle: "DATA 607 | Tidyverse EXTEND Assignment"
+author: "Sarah Abdelrahman"
+date: "2026-12-06"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-tools: true
+    embed-resources: true
+    number-sections: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Project attribution
+
+**Original author:** Ziaul Hoque  
+**Extension author:** Sarah Abdelrahman  
+**Course:** DATA 607 — Data Acquisition and Management
+
+This vignette extends [Ziaul Hoque's original natural disaster analysis](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/Natural%20Disaster%20Analysis-tidyverse%20assignment.qmd) using the same synthetic dataset. Part I reproduces the original analytical code with descriptive headings and minor formatting changes; Part II contains the new contribution. The original repository file remains unchanged.
+
+The dataset is synthetic. Although the original description refers to 2023–2025, the observed dates also include part of December 2022. Results are for instructional purposes, not evidence of actual disaster risk.
+
+## Part I: Original vignette — Ziaul Hoque
+
+The original analysis demonstrates data import, preparation, event frequencies, economic losses, major-disaster summaries and summaries by location using tidyverse, scales and knitr.
+
+### Original data source and research question
+
+[Original dataset repository](https://github.com/CandySoftInc/DATA607-Assignment1-Natural-Disaster-Events/blob/main/synthetic_disaster_events_2025.csv)
+
+The original author asks how analysis might improve awareness and help prevent losses from natural disasters. The synthetic data can demonstrate analytical techniques but cannot establish prevention effectiveness.
+
+### Setup and data import
+
+```{r}
+#| label: original-setup
+library(tidyverse)
+library(scales)
+library(knitr)
+```
+
+```{r}
+#| label: original-import
+data_file <- "synthetic_disaster_events_2025.csv"
+# Tidyverse: import using read_csv() (readr)
+data <- read_csv(data_file, show_col_types = FALSE) |>
+  mutate(
+    date = as.Date(date),
+    disaster_type = factor(disaster_type),
+    location = factor(location),
+    aid_provided = factor(aid_provided, levels = c("No", "Yes")),
+    is_major_disaster = as.logical(is_major_disaster)
+  )
+cat("Rows:", nrow(data), " Columns:", ncol(data))
+```
+
+### Inspect the dataset
+
+```{r}
+#| label: original-structure
+str(data)
+head(data)
+```
+
+### Dataset overview
+
+```{r}
+#| label: original-overview
+overview <- tibble(
+  Measure = c("Number of events", "Number of variables", "Earliest event date",
+              "Latest event date", "Total affected population", "Total estimated economic loss",
+              "Average severity", "Average response time (hours)"),
+  Value = c(nrow(data), ncol(data),
+            format(min(data$date, na.rm = TRUE), "%Y-%m-%d"),
+            format(max(data$date, na.rm = TRUE), "%Y-%m-%d"),
+            comma(sum(data$affected_population, na.rm = TRUE)),
+            dollar(sum(data$estimated_economic_loss_usd, na.rm = TRUE)),
+            round(mean(data$severity_level, na.rm = TRUE), 2),
+            round(mean(data$response_time_hours, na.rm = TRUE), 2))
+)
+kable(overview, caption = "Dataset overview")
+```
+
+### Event frequency
+
+```{r}
+#| label: original-frequency
+events_by_type <- data %>% count(disaster_type, sort = TRUE)
+ggplot(events_by_type, aes(y = reorder(disaster_type, n), x = n)) +
+  geom_col() + coord_flip() +
+  labs(y = NULL, x = "Number of events", title = "Disaster Events by Type")
+knitr::kable(events_by_type, col.names = c("Disaster type", "Events"))
+```
+
+### Economic loss
+
+```{r}
+#| label: original-loss
+loss_by_type <- data %>%
+  group_by(disaster_type) %>%
+  summarise(events = n(),
+            total_loss_usd = sum(estimated_economic_loss_usd, na.rm = TRUE),
+            mean_loss_usd = mean(estimated_economic_loss_usd, na.rm = TRUE),
+            median_loss_usd = median(estimated_economic_loss_usd, na.rm = TRUE),
+            .groups = "drop") %>% arrange(desc(total_loss_usd))
+ggplot(loss_by_type, aes(x = reorder(disaster_type, total_loss_usd), y = total_loss_usd)) +
+  geom_col() + coord_flip() + scale_y_continuous(labels = dollar_format()) +
+  labs(x = NULL, y = "Total estimated loss (USD)", title = "Estimated economic loss by disaster type")
+knitr::kable(loss_by_type, digits = 0)
+```
+
+### Major-disaster summary
+
+```{r}
+#| label: original-major
+major_summary <- data %>%
+  group_by(is_major_disaster) %>%
+  summarise(events = n(),
+            avg_severity = mean(severity_level, na.rm = TRUE),
+            avg_affected = mean(affected_population, na.rm = TRUE),
+            avg_loss_usd = mean(estimated_economic_loss_usd, na.rm = TRUE),
+            avg_response_hours = mean(response_time_hours, na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(category = if_else(is_major_disaster == 1, "Major disaster", "Other disaster")) %>%
+  select(category, everything(), -is_major_disaster)
+knitr::kable(major_summary, digits = 2)
+```
+
+### Summary by location
+
+```{r}
+#| label: original-location
+location_summary <- data %>%
+  group_by(location) %>%
+  summarise(events = n(),
+            total_affected = sum(affected_population, na.rm = TRUE),
+            total_loss_usd = sum(estimated_economic_loss_usd, na.rm = TRUE),
+            avg_severity = mean(severity_level, na.rm = TRUE),
+            .groups = "drop") %>% arrange(desc(total_loss_usd))
+knitr::kable(location_summary, digits = 2)
+```
+
+## Part II: Vignette extension — Sarah Abdelrahman
+
+### Introduction and research questions
+
+This extension introduces temporal aggregation, monthly patterns, geographic composition, coordinate visualization, infrastructure damage and annual reshaping. Unlike the original location totals or the existing emergency-response extension by Renee Watson, this contribution focuses on the spatial and temporal structure of the simulated records.
+
+1. How does simulated event frequency vary over complete calendar months?
+2. How does disaster-type composition vary across countries?
+3. How are simulated coordinates distributed within each country label?
+4. How does infrastructure damage vary by disaster type?
+
+### Setup and data quality
+
+```{r}
+#| label: extension-setup
+library(lubridate)
+theme_set(theme_minimal(base_size = 12))
+# Preserve the original object and use character categories for completing combinations.
+disaster_data <- data |>
+  mutate(location = as.character(location), disaster_type = as.character(disaster_type))
+
+# across() applies a missing-value check to each column; pivot_longer() reshapes the audit.
+missing_audit <- disaster_data |>
+  summarise(across(everything(), ~ sum(is.na(.x)))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "missing")
+knitr::kable(missing_audit, caption = "Missing values by variable")
+
+quality <- tibble(
+  Records = nrow(disaster_data), Variables = ncol(disaster_data),
+  Missing = sum(missing_audit$missing),
+  Duplicate_IDs = sum(duplicated(disaster_data$event_id)),
+  Countries = n_distinct(disaster_data$location),
+  Disaster_Types = n_distinct(disaster_data$disaster_type)
+)
+knitr::kable(quality, caption = "Data quality assessment")
+# Stop rather than silently double-count repeated identifiers or incomplete records.
+stopifnot(quality$Duplicate_IDs == 0, quality$Missing == 0)
+```
+
+The dataset contains `r format(nrow(disaster_data), big.mark = ",")` records and `r ncol(disaster_data)` variables, with `r quality$Missing` missing values and `r quality$Duplicate_IDs` duplicate identifiers. Its observed dates range from `r min(disaster_data$date)` to `r max(disaster_data$date)`. These checks verify completeness and identifier uniqueness, not the real-world accuracy of the synthetic data.
+
+### Monthly disaster trends
+
+```{r}
+#| label: fig-monthly-events
+#| fig-cap: "Simulated event counts across complete observed calendar months."
+# floor_date() groups daily observations into months.
+# complete() adds any unobserved month with a zero count.
+monthly_events <- disaster_data |>
+  mutate(month_date = floor_date(date, "month")) |>
+  count(month_date, name = "events") |>
+  complete(month_date = seq.Date(min(month_date), max(month_date), by = "month"),
+           fill = list(events = 0))
+
+# Exclude the partially observed first and last months.
+monthly_complete <- monthly_events |>
+  filter(month_date > floor_date(min(disaster_data$date), "month"),
+         month_date < floor_date(max(disaster_data$date), "month"))
+ggplot(monthly_complete, aes(month_date, events)) +
+  geom_line(color = "#007C91", linewidth = 0.9) +
+  geom_point(color = "#007C91", size = 2) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%b %Y") +
+  labs(title = "Monthly Natural Disaster Events", x = NULL, y = "Recorded events") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+`floor_date()` creates a common month identifier, `count()` summarizes the records, and `complete()` makes gaps explicit. Excluding December 2022 and December 2025 avoids comparing partial months with full months. The plotted counts are not rates adjusted for the number of days in a month.
+
+### Monthly patterns by disaster type
+
+```{r}
+#| label: fig-monthly-heatmap
+#| fig-cap: "Event counts pooled across the two complete calendar years, 2023 and 2024."
+monthly_patterns <- disaster_data |>
+  filter(year(date) %in% c(2023, 2024)) |>
+  mutate(month_number = month(date)) |>
+  count(disaster_type, month_number) |>
+  complete(disaster_type, month_number = 1:12, fill = list(n = 0)) |>
+  mutate(month_name = factor(month.abb[month_number], levels = month.abb))
+
+ggplot(monthly_patterns, aes(month_name, disaster_type, fill = n)) +
+  geom_tile(color = "white") +
+  scale_fill_viridis_c() +
+  labs(title = "Monthly Patterns by Disaster Type", subtitle = "2023 and 2024 combined",
+       x = "Calendar month", y = NULL, fill = "Events")
+```
+
+`month()` extracts the month number, and an ordered factor keeps the calendar sequence rather than alphabetizing month names. `geom_tile()` visualizes the count in every combination. This is an exploratory monthly comparison, not a test of seasonality; countries span different hemispheres.
+
+### Country and disaster-type composition
+
+```{r}
+#| label: fig-country-composition
+#| fig-cap: "Within-country percentage of synthetic events by disaster type."
+country_type <- disaster_data |>
+  count(location, disaster_type, name = "events") |>
+  complete(location, disaster_type, fill = list(events = 0)) |>
+  group_by(location) |>
+  mutate(proportion = events / sum(events)) |>
+  ungroup()
+
+# Verify that the shares sum to one within each country.
+share_check <- country_type |> group_by(location) |> summarise(total = sum(proportion))
+stopifnot(all(abs(share_check$total - 1) < 1e-8))
+
+ggplot(country_type, aes(disaster_type, location, fill = proportion)) +
+  geom_tile(color = "white") +
+  scale_fill_viridis_c(labels = scales::label_percent()) +
+  labs(title = "Disaster-Type Composition by Country", x = NULL, y = NULL, fill = "Share") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Unlike the original location totals, these percentages compare the composition of recorded events within each country. They are not estimates of the probability of real disasters.
+
+### Geographic coordinate distribution
+
+```{r}
+#| label: fig-coordinate-distribution
+#| fig-width: 10
+#| fig-height: 7
+#| fig-cap: "Simulated coordinates by country label; each panel has its own coordinate range."
+spatial_data <- disaster_data |>
+  filter(between(latitude, -90, 90), between(longitude, -180, 180))
+cat("Coordinates excluded by range checks:", nrow(disaster_data) - nrow(spatial_data))
+
+ggplot(spatial_data, aes(longitude, latitude, color = disaster_type)) +
+  geom_point(alpha = 0.22, size = 0.7) +
+  facet_wrap(~ location, scales = "free", ncol = 4) +
+  labs(title = "Spatial Distribution of Simulated Events", x = "Longitude", y = "Latitude",
+       color = "Disaster type") +
+  theme(legend.position = "bottom", axis.text.x = element_text(angle = 30, hjust = 1)) +
+  guides(color = guide_legend(nrow = 2, override.aes = list(alpha = 1, size = 2)))
+```
+
+`between()` validates coordinate ranges, and `facet_wrap()` creates separate panels for the eight country labels. These are coordinate scatterplots, not projected maps or country-boundary validation. Free scales improve local readability but prevent direct comparison of geographic extent between panels.
+
+### Infrastructure damage analysis
+
+```{r}
+#| label: extension-damage-summary
+# Calculate mean and median of the supplied infrastructure index by type.
+damage_summary <- disaster_data |>
+  group_by(disaster_type) |>
+  summarise(events = n(), mean_damage = mean(infrastructure_damage_index),
+            median_damage = median(infrastructure_damage_index), .groups = "drop") |>
+  arrange(desc(mean_damage))
+knitr::kable(damage_summary, digits = 3, caption = "Infrastructure damage by disaster type")
+```
+
+```{r}
+#| label: fig-infrastructure-damage
+#| fig-cap: "Distribution of the supplied infrastructure damage index by simulated disaster type."
+ggplot(disaster_data, aes(reorder(disaster_type, infrastructure_damage_index, FUN = median),
+                          infrastructure_damage_index, fill = disaster_type)) +
+  geom_boxplot(show.legend = FALSE, outlier.alpha = 0.15) +
+  coord_flip() + scale_fill_viridis_d() +
+  labs(title = "Infrastructure Damage by Disaster Type", x = NULL, y = "Damage index")
+```
+
+`group_by()` and `summarise()` calculate type-specific statistics. `geom_boxplot()` shows medians, interquartile ranges and potential outliers. The index is interpreted as provided, without assuming a specific engineering definition or causal relationship.
+
+### Year-to-year comparison using pivot_wider()
+
+```{r}
+#| label: extension-annual-comparison
+annual_comparison <- disaster_data |>
+  mutate(event_year = year(date)) |>
+  filter(event_year %in% c(2023, 2024)) |>
+  count(disaster_type, event_year, name = "events") |>
+  complete(disaster_type, event_year = c(2023, 2024), fill = list(events = 0)) |>
+  pivot_wider(names_from = event_year, values_from = events, names_prefix = "Year_") |>
+  mutate(Change = Year_2024 - Year_2023,
+         Percent_Change = if_else(Year_2023 > 0, 100 * Change / Year_2023, NA_real_))
+knitr::kable(annual_comparison, digits = 2, caption = "Event frequency: 2023 versus 2024")
+```
+
+`pivot_wider()` turns year values into columns, allowing direct subtraction and percentage-change calculations. A zero baseline produces an undefined percentage change, represented by `NA`. Only complete calendar years are compared; the leap year 2024 contains one additional day.
+
+### Key findings
+
+```{r}
+#| label: extension-findings
+# Retain all tied maxima rather than arbitrarily selecting one.
+peak_month <- monthly_complete |> slice_max(events, n = 1, with_ties = TRUE)
+highest_damage <- damage_summary |> slice_max(mean_damage, n = 1, with_ties = TRUE)
+knitr::kable(peak_month, caption = "Highest-count complete month(s)")
+knitr::kable(highest_damage, digits = 3, caption = "Highest mean damage type(s)")
+```
+
+The highest complete-month count was **`r max(peak_month$events)` events**, observed in **`r paste(format(peak_month$month_date, "%B %Y"), collapse = ", ")`**. The highest mean infrastructure damage index was **`r round(max(highest_damage$mean_damage), 3)`**, for **`r paste(highest_damage$disaster_type, collapse = ", ")`**. These results are calculated from the input data at render time rather than hard-coded.
+
+### Tidyverse techniques demonstrated
+
+| Package | Functions | Purpose |
+|---|---|---|
+| lubridate | `floor_date()`, `month()`, `year()` | Temporal aggregation |
+| tidyr | `complete()`, `pivot_longer()`, `pivot_wider()` | Completing and reshaping data |
+| dplyr | `across()`, `n_distinct()`, `between()`, `slice_max()` | Data checks and selection |
+| ggplot2 | `geom_line()`, `geom_tile()`, `facet_wrap()` | Temporal and spatial visualization |
+| ggplot2 | `geom_point()`, `geom_boxplot()` | Coordinate and distribution analysis |
+
+### Limitations and conclusion
+
+The dataset represents synthetic events, not verified historical records. Country comparisons are not adjusted for population, land area, exposure, or reporting practices. Monthly counts cannot establish seasonality or predict disasters; geographic coordinate ranges do not prove that points fall within their labeled countries. The infrastructure index has no independently verified engineering interpretation in the supplied material.
+
+This extension builds on the original vignette by demonstrating temporal aggregation, explicit completion of missing combinations, within-country composition, geographic scatterplots, infrastructure damage distributions and annual reshaping. Together these techniques provide a reproducible workflow for exploring simulated spatiotemporal data.
+
+### References
+
+- [Ziaul Hoque, original DATA 607 vignette](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/Natural%20Disaster%20Analysis-tidyverse%20assignment.qmd).
+- [Renee Watson, existing emergency-response extension](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/Renee_Watson_Natural_Disaster_Extension.qmd).
+- [Synthetic disaster dataset](https://github.com/CandySoftInc/DATA607-Assignment1-Natural-Disaster-Events/blob/main/synthetic_disaster_events_2025.csv).
+- [Tidyverse documentation](https://www.tidyverse.org/), [lubridate](https://lubridate.tidyverse.org/), [tidyr](https://tidyr.tidyverse.org/), [ggplot2](https://ggplot2.tidyverse.org/).
+
+### Reproducibility
+
+Place this QMD and `synthetic_disaster_events_2025.csv` in the same directory. Install `tidyverse`, `lubridate`, `scales` and `knitr` if needed, then render in RStudio or Quarto. The session information below records the actual package versions used during rendering.
+
+```{r}
+#| label: extension-session-info
+sessionInfo()
+```
