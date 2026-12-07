@@ -1,0 +1,234 @@
+---
+title: "Tidyverse Extend Assignment"
+author: "Carol Campbell"
+format: html
+execute:
+  eval: true
+  echo: true
+  warning: false
+  message: false
+editor: visual
+---
+
+### Original Code by Muhammad Ali
+
+### Tidyverse Extension by Carol Campbell
+
+## Overview
+
+This assignment is to work on our collaborative skills within our peers to handle editing scripts, code, and to extend code.
+
+For this assignment, I have chosen a dataset from Kaggle titled, "Spotify top chart songs 2022" where i will show basic data preparing and cleaning. Followed by a simple visualization on the clean data.
+
+## Data Source
+
+- [Kaggle.com](Sveta151.%20“Spotify%20Top%20Chart%20Songs%202022.”%20Kaggledatasets,%205%20Sept.%202022,%20https://www.kaggle.com/datasets/sveta151/spotify-top-chart-songs-2022.%20Accessed%2010%20Nov.%202026.)
+
+- [Raw Github CSV](https://raw.githubusercontent.com/HaiderrX/CUNY-SPS-MSDS/refs/heads/main/DATA607/Tidyverse%20Assignments/spotify_top_charts_22.csv)
+
+## Analysis
+
+### Libraries
+
+```{r library}
+library(tidyverse)
+library(ggplot2)
+```
+
+### Reading in Data
+
+```{r read data}
+raw_data <- readr::read_csv("https://raw.githubusercontent.com/HaiderrX/CUNY-SPS-MSDS/refs/heads/main/DATA607/Tidyverse%20Assignments/spotify_top_charts_22.csv")
+```
+
+### Inspect Data
+
+```{r inspect data}
+head(raw_data)
+```
+
+### `dplyr::select()`
+
+To begin this vignette, we can do basic functions to keep columns that we think is relevant using the `select()` function.
+
+For this dataset, we can omit `uri`, `instrumentalness` and `time_signature`.
+
+```{r selecting columns}
+raw_data_2 <- raw_data %>%
+  dplyr::select(-c(uri, instrumentalness, time_signature))
+
+head(raw_data_2)
+```
+
+Next we can split the `artist_names` as there are songs with more than 1 artist. To split artists to separate rows, we can use the `seprate_rows()` function, instead of splitting to another column, we want it in the same column just on a different row. It will retain the same attributes as the initial row.
+
+### `tidyr::separate_rows()`
+
+```{r separate artist names}
+clean_data <- raw_data_2 %>%
+  tidyr::separate_rows(artist_names, sep = ",\\s*")
+
+glimpse(clean_data)
+```
+
+### `ggplot()` - Bar Plot of Top n Artists
+
+Now that we have our dataset ready to be analyzed, the first and basic thing we can do is create a plot of top 10 artists in this list, regardless of features.
+
+To assist with that, we can use the `ggplot2` library and its many tools to build layers of the plot to our final product.
+
+But in order to create the plot, we need a separate variable that allows us to get our top 10, or n. and with that, we can use 2 more functions from the dplyr package:
+
+- `count()`
+
+- `slice_head()`
+
+```{r bar plot}
+top_n_artists <- clean_data %>%
+  dplyr::count(artist_names, sort = TRUE) %>%
+  dplyr::slice_head(n = 20)
+
+ggplot(top_n_artists, aes(x = reorder(artist_names, n), y = n)) +
+  ggplot2::geom_col(fill = "cornflowerblue") +
+  ggplot2::coord_flip() + 
+  ggplot2::labs(
+    title = "Top 20 Artists on the 2022 Spotify Charts",
+    subtitle = "Includes Separated Featured Artists",
+    x = "Artist Name",
+    y = "Number of Songs"
+  ) +
+  theme_minimal()
+```
+
+With `ggplot()`, it is not enough to just leave it at the desired plot type, in this case a barplot using `geom_col()`, we also have to make the plot readable. Which means instead of having the columns be a vertical visualization, we can make it horizontal as the counts are in descending order (largest to smallest) and to include labels so we know what our variables and what does this plot mean.
+
+### More Analysis?
+
+There are certainly more things to analyze in this dataset, however the purpose of this vignette is to introduce the basics of reading in a csv file, the process of data cleaning using functions and a basic visualization.
+
+## Functions Used:
+
+- `readr::read_csv()`: Reads in a csv file, in this case, a raw file from Github
+
+- `dplyr::select()`: When cleaning data or if we want to extract certain columns, we can use this function to keep columns. But if the dataset has too many columns, an easy way to dispose of those columns is to include a "-" besides it.
+
+- `tidyr::separate_rows()`: When we have some delimiter or in this case a "," indicating more than one label, we can call this function to separate into new rows without losing its original information from the other columns.
+
+- `dplyr::count()`: We can use this to keep track of the frequency of something occurring, in this case the artist's name.
+
+- `dplyr::slice_head()`: We can use this as a way to help build a ggplot if we want to make a top 10, 20 or n plot.
+
+- `ggplot2::geom_col()`: One of the many plot options provided in the `ggplot2` library. This one is a vertical column plot.
+
+- `ggplot2::coord_flip()`: Literally flipping the plot so it can be easier to read, such as turning a column plot to a bar plot.
+
+- `ggplot2::labs()`: Create the title, subtitle, x and y labels on a plot so we can get a full idea of what this plot represents.
+
+## Extension
+
+of ORIGINAL WORK BY MUHAMMAD ALI
+
+Mr. Ali got off to a great start with his "Top 2022 Spotify songs" EDA. I'd like to add a few enhancements:
+
+I suggest using a dynamic variable, "top_n". Instead of hard-coding `n = 20` in two different places (the slice and the title), create a variable `top_n <- 20` at the top. This allows you to change the plot size instantly.
+
+For this illustration, I will increase the selection size to 25.\
+
+```{r}
+# Configurable variable
+
+top_n <- 25 
+
+```
+
+```{r}
+# Prepare data for plotting
+
+top_artists_2 <- clean_data |>
+  count(artist_names, sort = TRUE) |>
+  slice_head(n = top_n)   #reference the variable instead of hard coding the value   
+ 
+```
+
+After implementing a dynamic variable to control the number of artists displayed, the readability of the bar chart was further improved by adding direct data labels to indicate the specific song count for each artist."
+
+```{r}
+
+# Enhanced Visualization
+
+ggplot(top_artists_2, aes(x = reorder(artist_names, n), y = n, fill = n)) +
+  geom_col() +
+  geom_text(aes(label = n), hjust = -0.2, size = 3) + # Adds counts to bars
+  coord_flip() + 
+  scale_fill_gradient(low = "lightblue", high = "cornflowerblue") +
+  labs(
+    title = paste("Top", top_n, "Artists on the 2022 Spotify Charts"),
+    subtitle = "Includes Separated Featured Artists",
+    x = "Artist Name",
+    y = "Number of Songs",
+    fill = "Count"
+  ) +
+  theme_minimal() +
+  expand_limits(y = max(top_artists_2$n) * 1.1) # Prevents text from clipping
+
+```
+
+Here we see that "Bad Bunny" had the most songs on the "Top 2022 Spotify Charts" with 35 songs. However, I'm more interested in market share of the top artists compared to the rest of the dataset. To accomplish this I'll use a Treemap to make a more visually striking graphic. The "Treemap" function is part of the "treemapify" library, which will need to be installed.
+
+```{r}
+# Install treemapify if you haven't already
+# install.packages("treemapify")
+library(treemapify)
+
+#Create the Treemap
+ggplot(top_artists_2, aes(area = n, fill = n, label = artist_names)) +
+  # Create the rectangles based on the 'n' (count)
+  geom_treemap() +
+  # Add the artist names inside the rectangles
+  geom_treemap_text(colour = "white", 
+                    place = "centre", 
+                    size = 12, 
+                    grow = TRUE) +
+  # Use a gradient fill to emphasize the top artists
+  scale_fill_gradient(low = "lightblue", high = "darkblue") +
+  labs(
+    title = "Market Share of Top 25 Artists",
+    subtitle = "Rectangle size represents number of songs on 2022 Charts",
+    fill = "Song Count"
+  ) +
+  theme_minimal()
+```
+
+I used the treemapify () which is part of the ggplot2 ecosystem, to create this visualization. While a bar chart compares individual values, a treemap visualizes the relative proportion of each artist. By mapping the song count to the area of a rectangle, the viewer can instantly perceive the 'market share' or dominance of top artists relative to the entire dataset."
+
+It's important to note that the artist with the most songs is not necessarily the one who is in the top left rectangle. What's most important is the SIZE of the rectangle that the artist occupies in the graph. Here, we can clearly see that "Bad Bunny" has the largest rectangle which corresponds to the previous bar chart.
+
+I asked "CoPilot" "Why isn't Bad Bunny in the upper-left corner if Bad Bunny is the largest?"
+
+The reply: Because treemaps do not encode rank by position. They encode rank by area. The reason Drake appears at the top is because treemapify's fixed layout starts filling from one end of the strip and then alternates splitting the remaining space. The ordering of values affects where tiles are placed, but not necessarily from largest-at-top to smallest-at-bottom.
+
+## Additional Functions Used:
+
+- `ggplot2::geom_text()`: adds only text to the plot. We used it here to add the actual counts that the bar represents
+
+- `ggplot2::scale_fill_gradient()` : creates a diverging colour gradient (low-mid-high)
+
+- `treemapify::`geom_treemap(): This is the core function from the treemapify library. It calculates how to divide the total plot area into rectangles based on the area aesthetic you defined.
+
+- `treemapify::`geom_treemap_text(): This adds the text labels. Because standard geom_text() doesn't know how to center text inside a treemap's irregular rectangles, this specialized function is used.
+
+  -  colour = "white": Sets the text color.
+
+  - place = "centre": Forces the name to be in the middle of the rectangle. size = 12: Sets the base font size.
+
+  - grow = TRUE: This is a powerful feature—it tells the text to expand to fill the available space in the rectangle. Larger rectangles get larger text.
+
+## Closing Thoughts
+
+In summary, by transitioning from hard-coded values to dynamic variables and expanding the visualization toolkit beyond simple bar charts, the analysis of the 2022 Spotify charts becomes both more flexible and more insightful. The addition of the treemap provided a crucial shift in perspective, moving from a simple ranking of artists to a visual representation of market dominance. Furthermore, exploring the behavior of the `treemapify` algorithm highlighted an important distinction in data visualization: the difference between encoding rank by position versus encoding it by area. Together, these enhancements transform a basic data cleaning exercise into a comprehensive exploratory data analysis.\
+\
+\
+\
+References
+
+- Sveta151. “Spotify Top Chart Songs 2022.” *Kaggledatasets*, 5 Sept. 2022, <https://www.kaggle.com/datasets/sveta151/spotify-top-chart-songs-2022>. Accessed 10 Nov. 2026.
