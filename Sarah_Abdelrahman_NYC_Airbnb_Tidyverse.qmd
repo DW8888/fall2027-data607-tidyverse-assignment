@@ -1,0 +1,201 @@
+---
+title: "Exploring NYC Airbnb Listings with Tidyverse"
+subtitle: "DATA 607 | Tidyverse CREATE Vignette"
+author: "Sarah Abdelrahman"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    theme: cosmo
+    code-fold: false
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+## 1. Introduction
+
+This vignette demonstrates how to import, clean, transform, reshape, and visualize real-world Airbnb listing data using the tidyverse. Our guiding question is: **How do advertised nightly prices and room types vary across New York City's five boroughs?** The goal is to teach reusable R functions rather than build a predictive model.
+
+The data are a historical 2019 snapshot, distributed through [New York City Airbnb Open Data on Kaggle](https://www.kaggle.com/datasets/dgomonov/new-york-city-airbnb-open-data). Prices are advertised nightly prices in US dollars, not realized revenue or current prices.
+
+## 2. Setup and import (`readr`)
+
+Install the packages once in the R console if needed: `install.packages("tidyverse")`.
+
+```{r}
+library(tidyverse)
+
+# Use a local copy if available; otherwise read the public CSV mirror.
+source_url <- "https://raw.githubusercontent.com/YueminLi/Airbnb_NYC_2019/master/AB_NYC_2019.csv"
+source_path <- if (file.exists("AB_NYC_2019.csv")) "AB_NYC_2019.csv" else source_url
+raw <- read_csv(source_path, show_col_types = FALSE)
+required <- c("id", "neighbourhood_group", "neighbourhood", "room_type",
+              "price", "latitude", "longitude", "number_of_reviews")
+stopifnot(all(required %in% names(raw)))
+glimpse(raw)
+```
+
+`read_csv()` imports a CSV into a tibble. `glimpse()` displays column names, types and example values. The local-file fallback makes the example usable without network access after downloading the CSV.
+
+## 3. Audit and clean (`dplyr`, `tidyr`)
+
+```{r}
+# Count missing values in the variables used in this tutorial.
+raw |>
+  select(all_of(required)) |>
+  summarise(across(everything(), ~ sum(is.na(.x)))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "missing") |>
+  arrange(desc(missing))
+```
+
+`across()` applies one function to multiple columns. `pivot_longer()` converts the one-row audit into a readable two-column table.
+
+```{r}
+# Keep only the fields needed, rename for clarity, and exclude invalid prices.
+listings <- raw |>
+  select(all_of(required)) |>
+  rename(borough = neighbourhood_group, neighborhood = neighbourhood) |>
+  drop_na(id, borough, neighborhood, room_type, price) |>
+  filter(is.finite(price), price > 0) |>
+  distinct(id, .keep_all = TRUE) |>
+  mutate(price_band = case_when(
+    price < 100 ~ "Under $100",
+    price < 200 ~ "$100–199",
+    TRUE ~ "$200+"
+  ), price_band = factor(price_band,
+    levels = c("Under $100", "$100–199", "$200+")))
+
+tibble(raw_rows = nrow(raw), retained_rows = nrow(listings),
+       excluded_rows = nrow(raw) - nrow(listings))
+```
+
+`select()` retains relevant variables, `rename()` improves readability, `drop_na()` removes records missing essential analysis fields, `filter()` excludes nonpositive or nonfinite prices, and `distinct()` keeps one row per listing ID. `mutate()` and `case_when()` create a categorical price band. Missing coordinates are handled separately so they do not remove otherwise valid listings from price comparisons. High prices are retained in the summary rather than silently deleted.
+
+## 4. Summarize prices by borough (`dplyr`)
+
+```{r}
+borough_summary <- listings |>
+  group_by(borough) |>
+  summarise(listings = n(), mean_price = mean(price),
+            median_price = median(price), .groups = "drop") |>
+  arrange(desc(median_price))
+borough_summary |>
+  mutate(across(c(mean_price, median_price), ~ round(.x, 2)))
+```
+
+`group_by()` defines the groups; `summarise()` reduces each group to a single row; `n()` counts listings; and `arrange()` sorts the results. The median is less sensitive to unusually expensive listings than the mean.
+
+```{r}
+#| label: fig-borough-price
+#| fig-cap: "Median advertised nightly price by borough, 2019."
+ggplot(borough_summary, aes(x = reorder(borough, median_price), y = median_price)) +
+  geom_col(fill = "#287D8E", width = .7) +
+  coord_flip() +
+  scale_y_continuous(labels = scales::label_dollar()) +
+  labs(x = NULL, y = "Median nightly price (USD)", title = "Airbnb prices by borough") +
+  theme_minimal(base_size = 12)
+```
+
+`geom_col()` plots precomputed values; `reorder()` orders categories by their median price. The highest median in the cleaned data is in **`r borough_summary$borough[1]`**, at **`r scales::dollar(borough_summary$median_price[1])`** per night.
+
+## 5. Compare room types (`dplyr`, `tidyr`)
+
+```{r}
+room_mix <- listings |>
+  count(borough, room_type, name = "listings") |>
+  group_by(borough) |>
+  mutate(share = listings / sum(listings)) |>
+  ungroup()
+
+# Reshape from long to wide for comparison across room types.
+room_mix |>
+  select(borough, room_type, share) |>
+  pivot_wider(names_from = room_type, values_from = share, values_fill = 0) |>
+  mutate(across(where(is.numeric), ~ round(100 * .x, 1)))
+```
+
+`count()` combines grouping and counting. The denominator is the total number of retained listings in each borough. `pivot_wider()` places room types in separate columns; the displayed values are percentages.
+
+```{r}
+#| label: fig-room-mix
+#| fig-cap: "Room-type composition of listings by borough."
+ggplot(room_mix, aes(borough, share, fill = room_type)) +
+  geom_col() +
+  scale_y_continuous(labels = scales::label_percent()) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(x = NULL, y = "Share of listings", fill = "Room type", title = "Room-type composition") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1), legend.position = "bottom")
+```
+
+A stacked bar chart compares proportions rather than raw listing counts, so boroughs with different sample sizes can be compared.
+
+## 6. Explore price distributions (`ggplot2`)
+
+```{r}
+#| label: fig-price-distribution
+#| fig-cap: "Nightly price distributions by room type and borough; logarithmic scale."
+ggplot(listings, aes(room_type, price, fill = room_type)) +
+  geom_boxplot(outlier.alpha = .12, show.legend = FALSE) +
+  scale_y_log10(labels = scales::label_dollar()) +
+  scale_fill_brewer(palette = "Set2") +
+  facet_wrap(~ borough) +
+  labs(x = NULL, y = "Nightly price (USD, log scale)", title = "Price variation by room type") +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+`geom_boxplot()` displays medians, quartiles and potential outliers. `facet_wrap()` makes one panel per borough. A logarithmic axis compresses large prices without removing them; boxplot statistics are calculated on transformed prices by ggplot2.
+
+## 7. Explore spatial distribution (`ggplot2`)
+
+```{r}
+#| label: fig-spatial
+#| fig-cap: "Coordinate scatterplot of listings with valid geographic coordinates."
+spatial <- listings |>
+  drop_na(latitude, longitude) |>
+  filter(between(latitude, -90, 90), between(longitude, -180, 180))
+
+ggplot(spatial, aes(longitude, latitude, color = borough)) +
+  geom_point(alpha = .22, size = .55) +
+  coord_quickmap() +
+  labs(x = "Longitude", y = "Latitude", color = "Borough", title = "Geographic distribution of listings") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+`geom_point()` displays individual locations and `coord_quickmap()` approximately adjusts the aspect ratio for geographic coordinates. This is a coordinate scatterplot, not a boundary map or spatial density model. Overlapping points may conceal some listings.
+
+## 8. Practice exercise
+
+Find the three neighborhoods with the highest median price among entire-home/apartment listings, requiring at least 30 listings per neighborhood to reduce the influence of small groups.
+
+```{r}
+listings |>
+  filter(room_type == "Entire home/apt") |>
+  group_by(borough, neighborhood) |>
+  summarise(n = n(), median_price = median(price), .groups = "drop") |>
+  filter(n >= 30) |>
+  arrange(desc(median_price), borough, neighborhood) |>
+  slice_head(n = 3)
+```
+
+This exercise illustrates combining multiple verbs into a single reproducible pipeline. The threshold is a teaching choice, not a statistical guarantee of representativeness.
+
+## 9. Conclusion and limitations
+
+The cleaned data contain `r format(nrow(listings), big.mark = ",")` unique listings. The borough summary identifies differences in advertised prices, while the room-type chart and boxplots reveal differences in composition and distributions. Such comparisons are descriptive: location, room type and other factors may be related, and this analysis does not establish causal effects. The snapshot is historical and cannot establish present-day prices, occupancy or profitability. Excluding invalid prices and missing essential fields can introduce selection bias.
+
+## References
+
+- Dgomonov. *New York City Airbnb Open Data (2019).* [Kaggle dataset](https://www.kaggle.com/datasets/dgomonov/new-york-city-airbnb-open-data).
+- [CSV mirror on GitHub](https://github.com/YueminLi/Airbnb_NYC_2019/blob/master/AB_NYC_2019.csv).
+- Wickham et al. (2019). *Welcome to the tidyverse*. Journal of Open Source Software, 4(43), 1686. <https://doi.org/10.21105/joss.01686>.
+- [Tidyverse documentation](https://www.tidyverse.org/); [dplyr](https://dplyr.tidyverse.org/); [tidyr](https://tidyr.tidyverse.org/); [ggplot2](https://ggplot2.tidyverse.org/).
+
+```{r}
+# Record package and R versions for reproducibility.
+sessionInfo()
+```
