@@ -2,33 +2,41 @@
 title: "Does monitoring coverage change the average cherry blossom date?"
 subtitle: "Tidyverse EXTEND of Troy Tournat's lubridate vignette"
 author: "Noelle Messaoudi"
+date: 2026-12-10
 format:
   html:
     toc: true
-    code-fold: show
+    code-fold: true
     embed-resources: true
 execute:
+  echo: true
   warning: false
   message: false
 ---
 
-## From date parsing to a fairer year-to-year comparison
+## The question
 
 In [Troy Tournat's original vignette](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/troy-tournat_vignette.qmd), he uses [Japanese cherry blossom data](https://www.kaggle.com/datasets/ryanglasnapp/japanese-cherry-blossom-data) to show how lubridate parses dates and extracts the day of the year. He then uses those dates to calculate annual first-bloom averages. I keep his dataset, the wide-to-long transformation, and the annual mean. I add a comparison Troy did not make: how does the mean change when the same sites contribute every year?
 
 My [CREATE vignette on fish detections](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/noelle_m_tidyr_complete.qmd) asked a similar question about the denominator. A missing fish–station row meant no detection was recorded. A missing bloom date is unknown and stays `NA`. The complete grid lets me count coverage without assigning a date to a blank cell.
 
-## Audit the site–year records
+## Packages and functions
 
-I use 1991–2025, which includes the dataset's 1991–2020 reference period and the five most recent years in the file. The CSV is already in the class repository. Importing the year columns as character keeps the date parsing explicit. `pivot_longer()` stacks the year columns, then `complete()` puts back each blank site–year as a row whose bloom date remains missing.
+`readr::read_csv()` imports the CSV. `tidyr::pivot_longer()` and `complete()` reshape it and expose missing records. `lubridate::ymd()` and `make_date()` put bloom dates on a common calendar. `dplyr::summarise()` and `semi_join()` build the annual summaries, and `ggplot2` draws the two series.
 
-```{r}
+```{r setup}
 library(readr)
 library(tidyr)
 library(dplyr)
 library(lubridate)
 library(ggplot2)
+```
 
+## The data
+
+The dataset records the first cherry blossom date at each Japanese monitoring site. I use the 1991–2025 seasons, which include the 1991–2020 reference period and the five most recent seasons in the file. The supplied CSV sits beside this Quarto file. Importing the year columns as character lets me parse the dates explicitly.
+
+```{r import-data}
 years <- 1991:2025
 cherry_wide <- read_csv(
   "sakura_first_bloom_dates.csv",
@@ -37,8 +45,23 @@ cherry_wide <- read_csv(
   select(site = `Site Name`, all_of(as.character(years)))
 
 # Each site should appear once in the wide file.
-stopifnot(!anyNA(cherry_wide$site), anyDuplicated(cherry_wide$site) == 0L)
+stopifnot(
+  nrow(cherry_wide) > 0L,
+  !anyNA(cherry_wide$site),
+  anyDuplicated(cherry_wide$site) == 0L
+)
 
+cherry_wide |>
+  select(site, all_of(as.character(years[c(1, length(years))]))) |>
+  head(5) |>
+  knitr::kable()
+```
+
+## Make the missing combinations explicit
+
+`pivot_longer()` stacks the year columns. With `values_drop_na = TRUE`, blank dates initially disappear from the long table. `complete()` then builds the full site–season grid so I can identify every season with an unknown date. The site factor keeps all site names available for completion.
+
+```{r complete-grid}
 # Keep the original list of sites, including sites with no records in this period.
 cherry_long <- cherry_wide |>
   mutate(site = factor(site)) |>
@@ -58,13 +81,20 @@ stopifnot(
   anyDuplicated(cherry_long[c("site", "season")]) == 0L,
   identical(is.na(cherry_long$recorded_bloom), is.na(cherry_long$bloom_date))
 )
+
+# Display a few missing site–season records.
+cherry_long |>
+  filter(is.na(bloom_date)) |>
+  select(site, season, bloom_date) |>
+  head(6) |>
+  knitr::kable()
 ```
 
 ## Put dates on a common calendar
 
-A column names a bloom season. Some blooms occurred in December of the previous calendar year. A raw `yday()` would place those blooms near the end of the season, even though they occurred before January. I map month and day onto a common reference calendar, using 2000 for in-season dates and 1999 for the preceding December. January 1 is day 1 and December 31 just before it is day 0. Using a fixed leap-year calendar also gives the same month and day the same value across source years and preserves February 29 if it occurs.
+A column names a bloom season. Some blooms occurred in December of the previous calendar year. A raw `yday()` value would place those dates near the end of a calendar year, even though they occurred before January. I map month and day onto a common reference calendar, using 2000 for in-season dates and 1999 for the preceding December. January 1 is day 1 and December 31 just before it is day 0. Using a fixed leap-year calendar also gives the same month and day the same value across source years and preserves February 29 if it occurs.
 
-```{r}
+```{r align-calendar}
 # Check the earlier dates really are in the December before the labeled season.
 early_blooms <- cherry_long |>
   filter(!is.na(bloom_date), year(bloom_date) != season)
@@ -85,15 +115,20 @@ cherry_long <- cherry_long |>
   )
 
 stopifnot(identical(is.na(cherry_long$bloom_date), is.na(cherry_long$bloom_day)))
+
+early_blooms |>
+  select(site, season, bloom_date) |>
+  arrange(season, site) |>
+  knitr::kable(col.names = c("Monitoring site", "Bloom season", "Recorded date"))
 ```
 
 The grid contains **`r sum(is.na(cherry_long$bloom_date))` missing bloom dates** and **`r nrow(early_blooms)` blooms in the previous December**.
 
 ## Compare annual means with changing and fixed coverage
 
-`summarise()` counts the years each site has a bloom date. `semi_join()` then keeps all rows from sites that have a date every year. Each mean gives equal weight to the sites included in that season. The gap is the all-observed mean minus the fixed-site mean.
+`summarise()` counts the years each site has a bloom date. `semi_join()` then keeps all rows from sites that have a date every year. Each mean gives equal weight to the sites included in that season. The gap is the all-observed mean minus the fixed-site mean, in days on the common calendar. A positive gap means the all-observed mean falls later in the season.
 
-```{r}
+```{r annual-summary}
 site_coverage <- cherry_long |>
   summarise(
     observed_seasons = sum(!is.na(bloom_day)),
@@ -102,6 +137,8 @@ site_coverage <- cherry_long |>
 
 fixed_sites <- site_coverage |>
   filter(observed_seasons == length(years))
+
+stopifnot("At least one site must have a date in every season" = nrow(fixed_sites) > 0L)
 
 all_observed <- cherry_long |>
   filter(!is.na(bloom_day)) |>
@@ -112,13 +149,13 @@ fixed_observed <- cherry_long |>
   summarise(fixed_site_count = n(), fixed_site_mean = mean(bloom_day), .by = season)
 
 comparison <- all_observed |>
-  inner_join(fixed_observed, by = "season") |>
+  left_join(fixed_observed, by = "season", relationship = "one-to-one") |>
   mutate(gap_days = all_sites_mean - fixed_site_mean) |>
   arrange(season)
 
 stopifnot(
-  nrow(fixed_sites) > 0L,
   identical(comparison$season, years),
+  !anyNA(comparison$fixed_site_count),
   all(comparison$fixed_site_count == nrow(fixed_sites)),
   all(comparison$sites_observed >= comparison$fixed_site_count),
   all(is.finite(comparison$gap_days))
@@ -139,7 +176,9 @@ comparison |>
 
 The annual all-observed mean uses **`r min(comparison$sites_observed)` to `r max(comparison$sites_observed)` sites**, while the fixed-site mean uses **`r nrow(fixed_sites)` sites** every year.
 
-```{r}
+```{r annual-plot}
+#| fig-width: 10
+#| fig-height: 5
 #| fig-alt: "Two annual mean first-bloom date lines from 1991 to 2025. The lines track each other closely, with some years showing differences of a few days."
 # Reshape the two mean columns so ggplot can use one series per method.
 plot_data <- comparison |>
@@ -152,7 +191,14 @@ plot_data <- comparison |>
 
 ggplot(plot_data, aes(season, mean_day, color = method, linetype = method)) +
   geom_line(linewidth = 0.85) +
-  scale_color_manual(values = c("#174E78", "#A33A16")) +
+  scale_color_manual(values = c(
+    "All sites with a date that season" = "#174E78",
+    "Same sites every season" = "#A33A16"
+  )) +
+  scale_linetype_manual(values = c(
+    "All sites with a date that season" = "solid",
+    "Same sites every season" = "longdash"
+  )) +
   labs(
     title = "Mean first-bloom dates under two coverage rules",
     x = "Bloom season",
@@ -170,6 +216,19 @@ The largest absolute difference is **`r format(round(abs(largest_gap$gap_days), 
 
 The all-observed series describes the sites with dates in each individual season. The fixed-site series makes comparisons across seasons for a consistent group, but may favor sites with long-running records. Both series give each included site equal weight. These descriptive averages cannot establish a nationwide trend or explain the causes of a change.
 
-## AI assistance
+## Takeaways
 
-ChatGPT helped draft the extension, develop the annotated R code, and check the handling of missing records and previous-December bloom dates.
+- Count how many sites contribute before comparing yearly averages.
+- Keep unknown bloom dates as NA when completing the grid.
+- Use a fixed set of sites to check how yearly changes in coverage affect the mean.
+
+## References
+
+- Troy Tournat. [Original lubridate vignette](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/troy-tournat_vignette.qmd).
+- Ryan Glasnapp. [Japanese cherry blossom dataset](https://www.kaggle.com/datasets/ryanglasnapp/japanese-cherry-blossom-data).
+- tidyr. [Complete a data frame with missing combinations](https://tidyr.tidyverse.org/reference/complete.html).
+- lubridate. [Create a date from numeric components](https://lubridate.tidyverse.org/reference/make_datetime.html).
+
+## AI Use
+
+- OpenAI. [ChatGPT](https://chatgpt.com/) [large language model]. Accessed December 10, 2026. Used to develop and test the annotated R code, check missing records and previous-December dates, and prepare the recording walkthrough.
