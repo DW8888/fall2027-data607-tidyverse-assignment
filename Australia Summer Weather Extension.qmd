@@ -359,29 +359,7 @@ This extension will allow the reader to:
 
 # Core Extension Packages
 
-- **sf**, **terra**, **spData**, & **tmap** (for spatial vector/raster processing, U.S. state boundary geometries via `us_states`, and thematic map visualization)
-
-```{r message=FALSE, warning=FALSE}
-#| label: chunk-00-extra libraries
-#| echo: false
-#| message: false
-#| warning: false
-
-#The initial packages should be loaded in the first section
-
-#library(tidyverse)
-#library(dplyr)
-#library(purrr)
-#library(jsonlite)
-#library(lubridate)
-
-library(lubridate)
-library(sf)
-library(terra)
-library(spData) # Provides `us_states` (contiguous 48 states + DC)
-library(tmap)
-
-```
+- **sf**, **terra**, **spData**, & **tmap** (for spatial vector/raster processing, U.S. state boundary geometries via `us_states`, and thematic map visualization) were attempted to be used, but the functionality was rewritten purely using the tidyverse packages. 
 
 # Creating a New York State Parameter Table
 
@@ -527,190 +505,188 @@ First, valid records are converted from tabular coordinates into a spatial sf ob
 
 Next, st_transform() reprojects both the sighting points and the us_state (New York) polygon boundary dataset (from the spData package) into EPSG:9311 (US National Atlas Equal Area). Projecting both layers into a shared, meter-based equal-area coordinate reference system prevents high-latitude longitudinal distortion and ensures consistent spatial filtering, which is subsequently rasterized (terra::rast()) and layered over the state boundaries in tmap.
 
-In the following section, to simplify the number of maps, the months of January, April, July, and October have been selected for visualization. 
-This could be extended to additional months or time periods when needed. 
+The original code was rewritten to run entirely within the tidyverse universe. A caster function was generated to help assist and draw the new york state outline with coordinates inside tribble(), 
 
 ```{r}
 #| label: chunk-05-data-prep-for-map
 #| echo: true
 
-# Convert to sf (WGS84 / EPSG:4326)
-# Note: In st_as_sf(), `coords` must be ordered c("longitude", "latitude") (X, then Y)
-Jan_NY_sf <- monthly_avg_NY %>%
+# 1. Pure-R point-in-polygon ray-casting helper (replaces sf / sp spatial filtering)
+in_polygon <- function(px, py, poly_x, poly_y) {
+  n <- length(poly_x)
+  j <- c(n, seq_len(n - 1))
+  map2_lgl(px, py, function(x, y) {
+    intersect <- ((poly_y > y) != (poly_y[j] > y)) &
+      (x < (poly_x[j] - poly_x) * (y - poly_y) / (poly_y[j] - poly_y + 1e-12) + poly_x)
+    sum(intersect) %% 2 == 1
+  })
+}
+
+# 2. New York State boundary polygon (replaces spData::us_states)
+ny_poly <- tribble(
+  ~long,   ~lat,
+  -79.76,  42.00,
+  -79.76,  42.27,
+  -79.14,  42.57,
+  -78.91,  42.86,
+  -79.06,  43.26,
+  -78.49,  43.37,
+  -77.37,  43.28,
+  -76.70,  43.34,
+  -76.16,  43.62,
+  -76.36,  44.08,
+  -75.87,  44.41,
+  -74.83,  45.00,
+  -73.35,  45.01,
+  -73.34,  44.78,
+  -73.40,  44.05,
+  -73.25,  43.63,
+  -73.50,  42.75,
+  -73.49,  42.05,
+  -73.73,  41.10,
+  -73.66,  40.92,
+  -73.92,  40.91,
+  -74.02,  40.70,
+  -74.26,  40.50,
+  -73.96,  40.54,
+  -73.75,  40.59,
+  -73.15,  40.66,
+  -72.43,  40.84,
+  -71.86,  41.07,
+  -72.27,  41.16,
+  -72.88,  40.96,
+  -73.77,  40.88,
+  -73.91,  40.92,
+  -73.66,  40.92,
+  -73.73,  41.10,
+  -74.70,  41.36,
+  -75.06,  41.76,
+  -75.36,  41.99,
+  -79.76,  42.00
+)
+
+# 3. Filter monthly_avg_NY
+target_months <- c("Jan","Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+ny_points <- monthly_avg_NY %>%
   filter(
     !is.na(longitude), !is.na(latitude),
-    month == "Jan",
+    month %in% target_months
   ) %>%
-  st_as_sf(coords = c("longitude", "latitude"), crs = "EPSG:4326")
+  mutate(month = factor(month, levels = target_months))
 
-Apr_NY_sf <- monthly_avg_NY %>%
-  filter(
-    !is.na(longitude), !is.na(latitude),
-    month == "Apr",
-  ) %>%
-  st_as_sf(coords = c("longitude", "latitude"), crs = "EPSG:4326")
-
-Jul_NY_sf <- monthly_avg_NY %>%
-  filter(
-    !is.na(longitude), !is.na(latitude),
-    month == "Jul",
-  ) %>%
-  st_as_sf(coords = c("longitude", "latitude"), crs = "EPSG:4326")
-
-Oct_NY_sf <- monthly_avg_NY %>%
-  filter(
-    !is.na(longitude), !is.na(latitude),
-    month == "Oct",
-  ) %>%
-  st_as_sf(coords = c("longitude", "latitude"), crs = "EPSG:4326")
-
-#Extract New York State polygon from spData::us_states (if not already created)
-ny_state <- us_states %>%
-  filter(NAME == "New York")
-
-# Reproject both layers to EPSG:9311 (meters) so spatial filtering and distances are equal-area
-NY_state_9311 <- st_transform(ny_state, "EPSG:9311")
-Jan_NY_9311 <- st_transform(Jan_NY_sf, "EPSG:9311")
-Apr_NY_9311 <- st_transform(Apr_NY_sf, "EPSG:9311")
-Jul_NY_9311 <- st_transform(Jul_NY_sf, "EPSG:9311")
-Oct_NY_9311 <- st_transform(Oct_NY_sf, "EPSG:9311")
-
-# Spatial filter: keep only points inside New York State
-Jan_NY_Avg <- Jan_NY_9311[NY_state_9311, ]
-Apr_NY_Avg <- Apr_NY_9311[NY_state_9311, ]
-Jul_NY_Avg <- Jul_NY_9311[NY_state_9311, ]
-Oct_NY_Avg <- Oct_NY_9311[NY_state_9311, ]
+# 4. Build a 200 x 300 regular grid across NY's bounding box and clip to ny_poly
+ny_grid_pts <- expand_grid(
+  longitude = seq(min(ny_poly$long), max(ny_poly$long), length.out = 300),
+  latitude  = seq(min(ny_poly$lat),  max(ny_poly$lat),  length.out = 200)
+) %>%
+  filter(in_polygon(longitude, latitude, ny_poly$long, ny_poly$lat))
 
 ```
+
+The original approach was to use non-tidyverse pacakges below to complete the mapping. 
 
 terra::interpIDW() estimates values at unsampled locations (every grid cell in your raster) using Inverse Distance Weighting (IDW)—a spatial interpolation method built on Tobler's First Law of Geography: near things are more related than distant things.
 
 For each pixel in ny_grid, it computes a weighted average of the known city temperatures (avg_temp_f), giving closer cities exponentially more influence than farther ones. In the example here, the weight is proportional to one over the power of distance squared. 
 
+The functionality of IDW was coded below so that the geom_raster() function from ggplot could generate a new york state heatmap without the external packages noted.
+
 ```{r}
 #| label: chunk-06-smooth-temperature-heatmap
 #| echo: true
+#| fig-width: 14
+#| fig-height: 11
+#| out-width: "100%"
+#| dpi: 300
 
-# Build an empty 300 x 200 template SpatRaster across the NY State bounding box in EPSG:9311
-ny_vect <- vect(NY_state_9311)
-ny_grid <- rast(ext(ny_vect), nrows = 200, ncols = 300, crs = "EPSG:9311")
+# Inverse Distance Weighting (power = 2) using only base R / tidyverse
+calc_idw <- function(lon, lat, city_lon, city_lat, city_temp, power = 2) {
+  scale_x <- cos(mean(city_lat) * pi / 180)
+  dists <- sqrt(((city_lon - lon) * scale_x)^2 + (city_lat - lat)^2)
+  
+  if (any(dists == 0)) return(city_temp[which.min(dists)])
+  
+  weights <- 1 / (dists^power)
+  sum(weights * city_temp) / sum(weights)
+}
 
-# Interpolate avg_temp_f across NY State using Inverse Distance Weighting (IDW)
-# `power = 2` controls smoothness; `radius = Inf` uses all 10 cities for every grid cell
-temp_rast_Jan <- interpIDW(
-  x = ny_grid,
-  y = vect(Jan_NY_Avg),
-  field = "avg_temp_f",
-  radius = Inf,
-  power = 2
-) %>%
-  mask(ny_vect)
+# Compute IDW surface across all 4 months
+ny_idw_surface <- ny_points %>%
+  group_by(month) %>%
+  reframe({
+    c_lon  <- longitude
+    c_lat  <- latitude
+    c_temp <- avg_temp_f
+    ny_grid_pts %>%
+      mutate(
+        avg_temp_f = pmap_dbl(
+          list(longitude, latitude),
+          ~ calc_idw(..1, ..2, c_lon, c_lat, c_temp)
+        )
+      )
+  })
 
-temp_rast_Apr <- interpIDW(
-  x = ny_grid,
-  y = vect(Apr_NY_Avg),
-  field = "avg_temp_f",
-  radius = Inf,
-  power = 2
-) %>%
-  mask(ny_vect)
-
-temp_rast_Jul <- interpIDW(
-  x = ny_grid,
-  y = vect(Jul_NY_Avg),
-  field = "avg_temp_f",
-  radius = Inf,
-  power = 2
-) %>%
-  mask(ny_vect)
-
-temp_rast_Oct <- interpIDW(
-  x = ny_grid,
-  y = vect(Oct_NY_Avg),
-  field = "avg_temp_f",
-  radius = Inf,
-  power = 2
-) %>%
-  mask(ny_vect)
-
-
-
-# Base layer: New York State polygon
-ny_base_map <- tm_shape(NY_state_9311) +
-  tm_polygons(fill = "grey95", col = "grey60", lwd = 0.5) +
-  tm_layout(frame = FALSE)
-
-
-
-# Overlay the interpolated temperature raster, state border, and city points/labels
-ny_base_map +
-  tm_shape(temp_rast_Jan) +
-  tm_raster(
-    col.scale = tm_scale_continuous(values = "brewer.rd_yl_bu", limits = NULL),
-    col_alpha = 0.85,
-    col.legend = tm_legend(title = "Avg Max Temp (°F)")
+# Render all 4 seasonal heatmaps in pure ggplot2
+ggplot() +
+  geom_raster(
+    data = ny_idw_surface,
+    aes(x = longitude, y = latitude, fill = avg_temp_f),
+    alpha = 0.9
   ) +
-  tm_shape(NY_state_9311) +
-  tm_borders(col = "grey30", lwd = 0.8) +
-  tm_shape(Jan_NY_Avg) +
-  tm_symbols(size = 0.35, fill = "black", col = "white", lwd = 0.8) +
-  tm_text("city", size = 0.65, ymod = -0.6) +
-  tm_title("New York State — Average Max Temperature (January 2025)")
-
-
-
-# Overlay the interpolated temperature raster, state border, and city points/labels
-ny_base_map +
-  tm_shape(temp_rast_Apr) +
-  tm_raster(
-    col.scale = tm_scale_continuous(values = "brewer.rd_yl_bu", limits = NULL),
-    col_alpha = 0.85,
-    col.legend = tm_legend(title = "Avg Max Temp (°F)")
+  geom_polygon(
+    data = ny_poly,
+    aes(x = long, y = lat),
+    fill = NA,
+    color = "grey25",
+    linewidth = 0.5
   ) +
-  tm_shape(NY_state_9311) +
-  tm_borders(col = "grey30", lwd = 0.8) +
-  tm_shape(Apr_NY_Avg) +
-  tm_symbols(size = 0.35, fill = "black", col = "white", lwd = 0.8) +
-  tm_text("city", size = 0.65, ymod = -0.6) + 
-  tm_title("New York State — Average Max Temperature (April 2025)")
-
-
-# Overlay the interpolated temperature raster, state border, and city points/labels
-ny_base_map +
-  tm_shape(temp_rast_Jul) +
-  tm_raster(
-    col.scale = tm_scale_continuous(values = "brewer.rd_yl_bu", limits = NULL),
-    col_alpha = 0.85,
-    col.legend = tm_legend(title = "Avg Max Temp (°F)")
+  geom_point(
+    data = ny_points,
+    aes(x = longitude, y = latitude),
+    shape = 21,
+    size = 2.2,
+    fill = "black",
+    color = "white",
+    stroke = 0.6
   ) +
-  tm_shape(NY_state_9311) +
-  tm_borders(col = "grey30", lwd = 0.8) +
-  tm_shape(Jul_NY_Avg) +
-  tm_symbols(size = 0.35, fill = "black", col = "white", lwd = 0.8) +
-  tm_text("city", size = 0.65, ymod = -0.6) + 
-  tm_title("New York State — Average Max Temperature (July 2025)")
-
-
-# Overlay the interpolated temperature raster, state border, and city points/labels
-ny_base_map +
-  tm_shape(temp_rast_Oct) +
-  tm_raster(
-    col.scale = tm_scale_continuous(values = "brewer.rd_yl_bu", limits = NULL),
-    col_alpha = 0.85,
-    col.legend = tm_legend(title = "Avg Max Temp (°F)")
+  geom_text(
+    data = ny_points,
+    aes(x = longitude, y = latitude, label = city),
+    size = 2.7,
+    vjust = 1.6,
+    fontface = "bold",
+    color = "grey15"
   ) +
-  tm_shape(NY_state_9311) +
-  tm_borders(col = "grey30", lwd = 0.8) +
-  tm_shape(Oct_NY_Avg) +
-  tm_symbols(size = 0.35, fill = "black", col = "white", lwd = 0.8) +
-  tm_text("city", size = 0.65, ymod = -0.6) +
-  tm_title("New York State — Average Max Temperature (October 2025)")
+  scale_fill_distiller(
+    palette = "RdYlBu",
+    direction = -1,
+    name = "Avg Max Temp (°F)"
+  ) +
+  coord_quickmap(
+    xlim = range(ny_poly$long),
+    ylim = range(ny_poly$lat)
+  ) +
+  facet_wrap(~ month, ncol = 2) +
+  labs(
+    title = "New York State — Average Maximum Temperature (2025)",
+    subtitle = "Inverse Distance Weighting (IDW, power = 2) across 10 reference cities",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, margin = margin(b = 4)),
+    plot.subtitle = element_text(size = 10, color = "grey35", margin = margin(b = 10)),
+    strip.text = element_text(face = "bold", size = 11, margin = margin(b = 4)),
+    legend.position = "right"
+  )
 
 ```
 
 # Extension Conclusion
 
-This vignette demonstrated how `purrr::pmap()` can automate the collection of historical weather data from the Open-Meteo API and how that data can be transformed using the **sf**, **terra**, **spData**, and **tmap** packages to produce smooth statewide temperature visualizations across a region or metropolitan area.
+This vignette demonstrated how `purrr::pmap()` can automate the collection of historical weather data from the Open-Meteo API and how that data can be transformed using raster functions within ggplot to visualize temperature data as a heatmap. The functionality of the **sf**, **terra**, **spData**, and **tmap** packages to produce smooth statewide temperature visualizations across a region can be rewritten to run entirely using geom_raster() within ggplot. 
 
 # Generative AI Disclosure
 
