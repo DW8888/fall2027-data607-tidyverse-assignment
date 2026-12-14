@@ -1,0 +1,703 @@
+---
+title: "Australian Summer Weather Plus the Four Seasons in New York"
+subtitle: "Tidyverse Create \ Extend assignment"
+author: "Carol Campbell & Marcin Kielkiewicz"
+date: "`r Sys.Date()`"
+output:
+  pdf_document: default
+  html_document:
+    includes:
+      in_header: header.html
+    css: ./lab.css
+    highlight: pygments
+    theme: cerulean
+    toc: true
+    toc_float: true
+editor_options: 
+  chunk_output_type: console
+---
+
+# Overview
+
+When collecting weather data from an API, researchers often need to make repeated requests for multiple locations. While a traditional `for` loop can accomplish this task, functional programming provides a more concise and scalable approach.
+
+This vignette demonstrates how `purrr::pmap()` can be used to automate the retrieval of historical weather data from the Open-Meteo API for multiple Australian cities, and will focus on their summer season, December to March.
+
+## Data Source
+
+Data are obtained from the [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-forecast-api). The API provides historical meteorological observations based on geographic coordinates and specified date ranges.
+
+The study examines four Australian cities:
+
+| City      | Latitude | Longitude |
+|:----------|---------:|----------:|
+| Sydney    |   -33.87 |    151.21 |
+| Melbourne |   -37.81 |    144.96 |
+| Brisbane  |   -27.47 |    153.03 |
+| Perth     |   -31.95 |    115.86 |
+
+: The observation period covers Australia's summer season, typically from December 1, 2022, to March 31, 2023. Daily maximum temperature serves as the primary variable of interest.
+
+# Learning Objectives
+
+By the end of this vignette, readers will be able to:
+
+- Store API parameters in a tibble
+- Create a reusable weather retrieval function
+- Apply `purrr::pmap()` across multiple parameters simultaneously
+- Combine multiple outputs into a single dataset
+- Summarize and visualize weather data using the Tidyverse
+
+# Why `pmap()`?
+
+The `purrr` package provides several mapping functions. While `map()` iterates over a single input and `map2()` iterates over two inputs, `pmap()` is designed for situations where multiple parameters vary simultaneously.
+
+In weather-data retrieval, each API request typically requires several inputs, such as:
+
+- city name
+- latitude
+- longitude
+- date range
+
+The general syntax is:
+
+map(.l, .f)
+
+where:
+
+- `.l` is a list or tibble containing input values
+- `.f` is the function applied to each row
+
+However, since these values vary together, `pmap()` is a natural choice for the task at hand.
+
+# Packages
+
+```{r message=FALSE, warning=FALSE}
+library(tidyverse)
+library(dplyr)
+library(purrr)
+library(jsonlite)
+library(lubridate)
+```
+
+# Creating a Parameter Table
+
+The first step is to create a tibble containing the locations for cities - Sydney, Melbourne, Brisbane, and Perth.
+
+```{r}
+locations <- tibble(
+  city = c(
+    "Sydney",
+    "Melbourne",
+    "Brisbane",
+    "Perth"
+  ),
+  latitude = c(
+    -33.87,
+    -37.81,
+    -27.47,
+    -31.95
+  ),
+  longitude = c(
+    151.21,
+    144.96,
+    153.03,
+    115.86
+  )
+)
+
+locations
+```
+
+Each row represents a separate API request.
+
+# Creating a Weather Retrieval Function
+
+Next, define a function that retrieves historical weather data for a given location.
+
+```{r get weather}
+get_weather <- function(
+  city,
+  latitude,
+  longitude
+) {
+
+  url <- paste0(
+    "https://archive-api.open-meteo.com/v1/archive?",
+    "latitude=", latitude,
+    "&longitude=", longitude,
+    "&start_date=2022-12-01",
+    "&end_date=2023-03-31",
+    "&daily=temperature_2m_max",
+    "&timezone=Australia/Sydney"  #used for all cities in Australia
+  )
+
+  response <- fromJSON(url)
+
+  tibble(
+    city = city,
+    date = response$daily$time,
+    temp_max = response$daily$temperature_2m_max
+  )
+}
+```
+
+The function accepts three inputs and returns a standardized tibble.
+
+# Applying `pmap()`
+
+Pass the parameter table directly to `pmap()`.
+
+```{r pmap}
+weather_list <- locations %>%
+  pmap(get_weather)
+```
+
+For each row in `locations`, `pmap()` automatically matches:
+
+- `city`
+- `latitude`
+- `longitude`
+
+to the arguments of `get_weather()`.
+
+The result is a list of tibbles:
+
+```{r list}
+length(weather_list)
+```
+
+Each element contains weather data for a single city.
+
+# Combining Results
+
+The datasets returned by the API requests were stored as a list of tibbles and subsequently combined using `list_rbind()`.
+
+```{r combine}
+weather_data <- weather_list %>%
+  list_rbind()
+```
+
+The resulting tibble contains observations from all four cities.
+
+```{r eval=FALSE}
+glimpse(weather_data)
+```
+
+# Convert temperatures from Celsius to Farenheit
+
+Since Farenheit is more commonly used in the US when speaking of temperatures, I will convert the Celsius reading into temperatures.
+
+```{r temp conversion}
+
+weather_data_farh <-  weather_data |>
+  mutate(temp_max_f =  ceiling((temp_max * 9/5) + 32))
+#  0 decimal place
+  
+  
+weather_data_farh
+```
+
+# Summarizing Weather Conditions
+
+Average, minimum, and maximum temperatures can be calculated for each city.
+
+```{r eval=FALSE}
+
+weather_summary_f <- weather_data_farh |>
+  group_by(city) |>
+  summarise(
+    mean_temp_f = mean(temp_max_f, na.rm = TRUE),
+    min_temp_f = min(temp_max_f, na.rm = TRUE),
+    max_temp_f = max(temp_max_f, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+weather_summary_f
+```
+
+# Examining Monthly Trends
+
+Monthly averages provide a clearer picture of seasonal patterns.
+
+```{r eval=FALSE}
+weather_monthly <- weather_data_farh |>
+  mutate(
+    date = as.Date(date),
+    month = month(date, label = TRUE)
+  ) |>
+  group_by(city, month) |>
+  summarise(
+    avg_temp = mean(temp_max_f),
+    .groups = "drop"
+  )
+
+weather_monthly
+```
+
+# Visualizing Temperature Patterns
+
+A time-series plot can be used to compare cities throughout the year.
+
+```{r eval=FALSE}
+ggplot(
+  weather_data_farh,
+  aes(
+    as.Date(date),
+    temp_max_f,
+    colour = city
+  )
+) +
+  geom_line() +
+  labs(
+    title = "Daily Maximum Temperature by City",
+    x = "Date",
+    y = "Temperature (°F)",
+    colour = "City"
+  ) +
+  theme_minimal()
+```
+
+A second plot compares average temperatures across cities.
+
+```{r eval=FALSE}
+
+
+weather_data_farh |>
+  group_by(city) |>
+  summarise(
+    avg_temp_f = mean(temp_max_f, na.rm = TRUE)
+  ) |>
+  ggplot(aes(x = reorder(city, avg_temp_f),
+             y = avg_temp_f,
+             fill = city)) +
+  geom_col(show.legend = FALSE) +
+  coord_flip() +
+  labs(
+    title = "Average Maximum Temperature by City",
+    x = "City",
+    y = "Average Maximum Temperature (°F)"
+  ) +
+  theme_minimal()
+```
+
+# Discussion
+
+The primary advantage of `pmap()` is its ability to apply a function across multiple varying inputs without explicit loops. In this example, the city name, latitude, and longitude are stored together in a tibble, allowing each row to represent a complete API request.
+
+This design improves:
+
+- **Readability** by separating parameters from analytical logic.
+- **Scalability** because new locations can be added as rows.
+- **Reproducibility** by ensuring all requests follow the same workflow.
+
+For example, adding a new city requires only:
+
+```{r}
+locations <- add_row(
+  locations,
+  city = "Adelaide",
+  latitude = -34.93,
+  longitude = 138.60
+)
+
+locations
+
+```
+
+Now our original locations table has a new city, Adelaide, added to it without making modifications to the retrieval function or mapping workflow.
+
+## Role of `pmap()`
+
+The core analytical technique demonstrated in this vignette is the application of `purrr::pmap()` for multi-parameter iteration. Because API requests require multiple inputs that vary simultaneously, `pmap()` provides a concise and scalable mechanism for automating data collection. By storing inputs in a tibble and iterating over rows rather than individual vectors, the workflow remains flexible and easy to extend.
+
+# Conclusion
+
+This vignette demonstrated how `purrr::pmap()` can automate the collection of historical weather data from the Open-Meteo API. By storing API parameters in a tibble and iterating across rows, `pmap()` provides a concise and scalable approach to multi-location data retrieval.
+
+The workflow integrates naturally with the broader Tidyverse ecosystem for data wrangling, visualization, and statistical analysis. Consequently, `pmap()` is a valuable tool for researchers and data scientists working with APIs that require multiple varying parameters.
+
+## Extension by Marcin K. 
+
+## Extension Overview
+
+In this section I am going to proceed with resulting the same API and data source that was selected by Carol Campbell. After using the pmap() function from the 'purr' package I will create a smooth heat map of average temperature in New York State on a monthly basis. 
+
+Data are obtained from the [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-forecast-api). The API provides historical meteorological observations based on geographic coordinates and specified date ranges.
+
+This extension will examine ten cities across New York State selected for their geographic distribution in order to construct teh heat map. 
+
+| City            | Latitude | Longitude |
+|:--------------- |---------:|----------:|
+| New York City   |   40.71  |    -74.01 |
+| Albany          |   42.65  |    -73.76 |
+| Montauk         |   41.04  |    -71.95 |
+| Binghamton      |   42.10  |    -75.92 |
+| Syracuse        |   43.05  |    -76.15 |
+| Plattsburgh     |   44.70  |    -73.45 |
+| Watertown       |   43.97  |    -75.91 |
+| Jamestown       |   42.10  |    -79.24 |
+| Buffalo         |   42.89  |    -78.88 |
+| Rochester       |   43.15  |    -77.62 |
+
+The observation period covers 2025 in New York, from January 1, 2025, to December 31, 2025. Daily maximum temperature serves as the primary variable of interest.
+
+# Extension Learning Objectives
+
+The following learning objectives covered these elements:
+
+- Store API parameters in a tibble
+- Create a reusable weather retrieval function
+- Apply `purrr::pmap()` across multiple parameters simultaneously
+- Combine multiple outputs into a single dataset
+- Summarize and visualize weather data using the Tidyverse
+
+This extension will allow the reader to:
+
+- Transform data for further analysis
+- Apply the 'tamp', 'sf', 'terra', and 'spData' pacakges to apply a smooth heatmap over a geographical area based on data
+
+# Core Extension Packages
+
+- **sf**, **terra**, **spData**, & **tmap** (for spatial vector/raster processing, U.S. state boundary geometries via `us_states`, and thematic map visualization) were attempted to be used, but the functionality was rewritten purely using the tidyverse packages. 
+
+# Creating a New York State Parameter Table
+
+The first step is to create a tibble containing the locations for cities in New York State. 
+
+```{r}
+#| label: chunk-01-ny-tibble
+#| echo: true
+
+locations_NY <- tibble(
+  city = c(
+    "New York City",
+    "Albany",
+    "Montauk",
+    "Binghamton",
+    "Syracuse",
+    "Plattsburgh",
+    "Watertown",
+    "Jamestown",
+    "Buffalo",
+    "Rochester"
+  ),
+  latitude = c(
+    40.71,
+    42.65,
+    41.04,
+    42.10,
+    43.05,
+    44.70,
+    43.97,
+    42.10,
+    42.89,
+    43.15
+  ),
+  longitude = c(
+    -74.01,
+    -73.76,
+    -71.95,
+    -75.92,
+    -76.15,
+    -73.45,
+    -75.91,
+    -79.24,
+    -78.88,
+    -77.62
+  )
+)
+```
+
+# Creating a Weather Retrieval Function for New York
+
+Next, define a function that retrieves historical weather data for a given location.
+
+```{r}
+#| label: chunk-02-ny-API
+#| echo: true
+
+get_weather_NY <- function(
+  city,
+  latitude,
+  longitude
+) {
+
+  url_NY <- paste0(
+    "https://archive-api.open-meteo.com/v1/archive?",
+    "latitude=", latitude,
+    "&longitude=", longitude,
+    "&start_date=2025-01-01",
+    "&end_date=2025-12-31",
+    "&daily=temperature_2m_max",
+    "&timezone=America/New_York"
+  )
+
+  response_NY <- fromJSON(url_NY)
+
+  tibble(
+    city = city,
+    latitude = latitude,
+    longitude = longitude,
+    date = response_NY$daily$time,
+    temp_max = response_NY$daily$temperature_2m_max
+  )
+}
+```
+
+The function accepts three inputs and returns a standardized tibble.
+
+# Applying `pmap()`
+
+Passing the parameter table to `pmap()` will automatically match `city`, `latitude`, `longitude`
+The resulting tibble contains observations from all ten cities which are then combined into one dataframe with list_rbind(). 
+
+```{r}
+#| label: chunk-03-ny-list
+#| echo: true
+
+weather_list_NY <- locations_NY %>%
+  pmap(get_weather_NY)
+
+weather_data_NY <- weather_list_NY %>%
+  list_rbind()
+
+glimpse(weather_data_NY)
+```
+
+# For Loop to Write Monthly Data
+
+To generate the heat map, we first calculate the average monthly maximum temperature for each city. An empty list is initialized to store the aggregated results before a for loop iterates over each unique city (c) in the dataset. Within each iteration, lubridate extracts the month from the date column, and the records are grouped by city and month using group_by() so summarise() can compute the mean temperature. Each city's latitude and longitude are retained alongside the summary statistics to enable spatial plotting in the subsequent mapping step.
+
+```{r}
+#| label: chunk-04-ny-monthly-avg
+#| echo: true
+
+# Pre-allocate an empty list to store each city's monthly summary
+monthly_list_NY <- list()
+
+# Loop over the 10 unique city names
+for (c in unique(weather_data_NY$city)) {
+  
+  monthly_list_NY[[c]] <- weather_data_NY %>%
+    filter(city == c) %>%
+    mutate(month = month(ymd(date), label = TRUE, abbr = TRUE)) %>%
+    group_by(city, month) %>%
+    summarise(
+      avg_temp_f = mean(temp_max * 9/5 + 32, na.rm = TRUE),
+      latitude = latitude[1],
+      longitude = longitude[1],
+      .groups = "drop"
+    )
+}
+
+# Combine the 10 city tables into a single 120-row tibble (10 cities x 12 months)
+monthly_avg_NY <- bind_rows(monthly_list_NY)
+
+glimpse(monthly_avg_NY)
+
+```
+# Heat Map of Mean Monthly Temperature
+ 
+To visualize the average temperature across new york state based on teh average temperature in ten cities across the state a density heatmap is constructed using the sf, terra, and tmap packages.
+
+First, valid records are converted from tabular coordinates into a spatial sf object via st_as_sf(), pairing the numeric longitude and latitude columns into POINT geometries referenced to EPSG:4326 (WGS 84, the standard decimal-degree coordinate system used by GPS).
+
+Next, st_transform() reprojects both the sighting points and the us_state (New York) polygon boundary dataset (from the spData package) into EPSG:9311 (US National Atlas Equal Area). Projecting both layers into a shared, meter-based equal-area coordinate reference system prevents high-latitude longitudinal distortion and ensures consistent spatial filtering, which is subsequently rasterized (terra::rast()) and layered over the state boundaries in tmap.
+
+The original code was rewritten to run entirely within the tidyverse universe. A caster function was generated to help assist and draw the new york state outline with coordinates inside tribble(), 
+
+```{r}
+#| label: chunk-05-data-prep-for-map
+#| echo: true
+
+# 1. Pure-R point-in-polygon ray-casting helper (replaces sf / sp spatial filtering)
+in_polygon <- function(px, py, poly_x, poly_y) {
+  n <- length(poly_x)
+  j <- c(n, seq_len(n - 1))
+  map2_lgl(px, py, function(x, y) {
+    intersect <- ((poly_y > y) != (poly_y[j] > y)) &
+      (x < (poly_x[j] - poly_x) * (y - poly_y) / (poly_y[j] - poly_y + 1e-12) + poly_x)
+    sum(intersect) %% 2 == 1
+  })
+}
+
+# 2. New York State boundary polygon (replaces spData::us_states)
+ny_poly <- tribble(
+  ~long,   ~lat,
+  -79.76,  42.00,
+  -79.76,  42.27,
+  -79.14,  42.57,
+  -78.91,  42.86,
+  -79.06,  43.26,
+  -78.49,  43.37,
+  -77.37,  43.28,
+  -76.70,  43.34,
+  -76.16,  43.62,
+  -76.36,  44.08,
+  -75.87,  44.41,
+  -74.83,  45.00,
+  -73.35,  45.01,
+  -73.34,  44.78,
+  -73.40,  44.05,
+  -73.25,  43.63,
+  -73.50,  42.75,
+  -73.49,  42.05,
+  -73.73,  41.10,
+  -73.66,  40.92,
+  -73.92,  40.91,
+  -74.02,  40.70,
+  -74.26,  40.50,
+  -73.96,  40.54,
+  -73.75,  40.59,
+  -73.15,  40.66,
+  -72.43,  40.84,
+  -71.86,  41.07,
+  -72.27,  41.16,
+  -72.88,  40.96,
+  -73.77,  40.88,
+  -73.91,  40.92,
+  -73.66,  40.92,
+  -73.73,  41.10,
+  -74.70,  41.36,
+  -75.06,  41.76,
+  -75.36,  41.99,
+  -79.76,  42.00
+)
+
+# 3. Filter monthly_avg_NY
+target_months <- c("Jan","Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+ny_points <- monthly_avg_NY %>%
+  filter(
+    !is.na(longitude), !is.na(latitude),
+    month %in% target_months
+  ) %>%
+  mutate(month = factor(month, levels = target_months))
+
+# 4. Build a 200 x 300 regular grid across NY's bounding box and clip to ny_poly
+ny_grid_pts <- expand_grid(
+  longitude = seq(min(ny_poly$long), max(ny_poly$long), length.out = 300),
+  latitude  = seq(min(ny_poly$lat),  max(ny_poly$lat),  length.out = 200)
+) %>%
+  filter(in_polygon(longitude, latitude, ny_poly$long, ny_poly$lat))
+
+```
+
+The original approach was to use non-tidyverse pacakges below to complete the mapping. 
+
+terra::interpIDW() estimates values at unsampled locations (every grid cell in your raster) using Inverse Distance Weighting (IDW)—a spatial interpolation method built on Tobler's First Law of Geography: near things are more related than distant things.
+
+For each pixel in ny_grid, it computes a weighted average of the known city temperatures (avg_temp_f), giving closer cities exponentially more influence than farther ones. In the example here, the weight is proportional to one over the power of distance squared. 
+
+The functionality of IDW was coded below so that the geom_raster() function from ggplot could generate a new york state heatmap without the external packages noted.
+
+```{r}
+#| label: chunk-06-smooth-temperature-heatmap
+#| echo: true
+#| fig-width: 14
+#| fig-height: 11
+#| out-width: "100%"
+#| dpi: 300
+
+# Inverse Distance Weighting (power = 2) using only base R / tidyverse
+calc_idw <- function(lon, lat, city_lon, city_lat, city_temp, power = 2) {
+  scale_x <- cos(mean(city_lat) * pi / 180)
+  dists <- sqrt(((city_lon - lon) * scale_x)^2 + (city_lat - lat)^2)
+  
+  if (any(dists == 0)) return(city_temp[which.min(dists)])
+  
+  weights <- 1 / (dists^power)
+  sum(weights * city_temp) / sum(weights)
+}
+
+# Compute IDW surface across all 4 months
+ny_idw_surface <- ny_points %>%
+  group_by(month) %>%
+  reframe({
+    c_lon  <- longitude
+    c_lat  <- latitude
+    c_temp <- avg_temp_f
+    ny_grid_pts %>%
+      mutate(
+        avg_temp_f = pmap_dbl(
+          list(longitude, latitude),
+          ~ calc_idw(..1, ..2, c_lon, c_lat, c_temp)
+        )
+      )
+  })
+
+# Render all 4 seasonal heatmaps in pure ggplot2
+ggplot() +
+  geom_raster(
+    data = ny_idw_surface,
+    aes(x = longitude, y = latitude, fill = avg_temp_f),
+    alpha = 0.9
+  ) +
+  geom_polygon(
+    data = ny_poly,
+    aes(x = long, y = lat),
+    fill = NA,
+    color = "grey25",
+    linewidth = 0.5
+  ) +
+  geom_point(
+    data = ny_points,
+    aes(x = longitude, y = latitude),
+    shape = 21,
+    size = 2.2,
+    fill = "black",
+    color = "white",
+    stroke = 0.6
+  ) +
+  geom_text(
+    data = ny_points,
+    aes(x = longitude, y = latitude, label = city),
+    size = 2.7,
+    vjust = 1.6,
+    fontface = "bold",
+    color = "grey15"
+  ) +
+  scale_fill_distiller(
+    palette = "RdYlBu",
+    direction = -1,
+    name = "Avg Max Temp (°F)"
+  ) +
+  coord_quickmap(
+    xlim = range(ny_poly$long),
+    ylim = range(ny_poly$lat)
+  ) +
+  facet_wrap(~ month, ncol = 2) +
+  labs(
+    title = "New York State — Average Maximum Temperature (2025)",
+    subtitle = "Inverse Distance Weighting (IDW, power = 2) across 10 reference cities",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, margin = margin(b = 4)),
+    plot.subtitle = element_text(size = 10, color = "grey35", margin = margin(b = 10)),
+    strip.text = element_text(face = "bold", size = 11, margin = margin(b = 4)),
+    legend.position = "right"
+  )
+
+```
+
+# Extension Conclusion
+
+This vignette demonstrated how `purrr::pmap()` can automate the collection of historical weather data from the Open-Meteo API and how that data can be transformed using raster functions within ggplot to visualize temperature data as a heatmap. The functionality of the **sf**, **terra**, **spData**, and **tmap** packages to produce smooth statewide temperature visualizations across a region can be rewritten to run entirely using geom_raster() within ggplot. 
+
+# Generative AI Disclosure
+
+Generative AI (Google Gemini) was used by the author to proofread text, generate code, and troubleshoot errors. All results have been reviewed and verified by the author.
+
+
+
+
+
+
+
+
+
+
