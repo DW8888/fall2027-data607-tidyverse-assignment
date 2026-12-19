@@ -1,0 +1,222 @@
+---
+title: "From MPG to Annual Fuel Costs"
+subtitle: "DATA 607 — Tidyverse EXTEND"
+author: "Osama Siddiqui"
+format:
+  html:
+    toc: true
+    code-fold: false
+    embed-resources: true
+execute:
+  message: false
+  warning: false
+---
+
+## Overview
+
+This vignette extends Patricio Romero's [Exploring Vehicle Fuel Efficiency with Tidyverse](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/vehicle_fuel_efficiency_tidyverse.qmd). Patricio used the built-in `ggplot2::mpg` dataset to clean vehicle information, compare city and highway MPG, and summarize fuel economy by vehicle class.
+
+As someone currently researching a family minivan, I wanted to extend this analysis into an estimate of annual fuel costs. My research question is: **How does the proportion of city driving affect estimated annual fuel costs across vehicle classes, particularly minivans and SUVs?**
+
+I build on the original approach of selecting, cleaning, and grouping fuel economy data. My new contribution is a scenario analysis using `dplyr::cross_join()` to combine every vehicle with three driving patterns, calculating fuel consumption and cost, and reshaping the results with `tidyr::pivot_wider()` to compare scenarios.
+
+## 1. Load and prepare the original dataset
+
+The `mpg` dataset is included with ggplot2 and requires no external file. Each row describes a vehicle configuration from 1999 or 2008, rather than an individual vehicle or a sales record. I use the same data source as the original vignette.
+
+```{r}
+library(tidyverse)
+library(knitr)
+library(scales)
+
+mpg_raw <- ggplot2::mpg
+glimpse(mpg_raw)
+```
+
+Because fuel prices differ by fuel type, I restrict the analysis to configurations listed as using regular gasoline (`fl == "r"`). I also exclude missing or nonpositive MPG measurements, which could otherwise produce invalid fuel cost calculations.
+
+```{r}
+vehicles <- mpg_raw %>%
+  filter(fl == "r", !is.na(cty), !is.na(hwy),
+         cty > 0, hwy > 0) %>%
+  select(manufacturer, model, year, class, cty, hwy) %>%
+  mutate(
+    vehicle_id = row_number(),
+    class = recode(class,
+                   "2seater" = "Two-seater",
+                   "suv" = "SUV",
+                   .default = str_to_title(class))
+  )
+
+tibble(
+  Metric = c("Original configurations", "Eligible regular gasoline configurations",
+             "Configurations excluded"),
+  Count = c(nrow(mpg_raw), nrow(vehicles),
+            nrow(mpg_raw) - nrow(vehicles))
+) %>%
+  kable(caption = "Data preparation summary")
+```
+
+## 2. Define three driving scenarios
+
+The following assumptions are illustrative, not current fuel prices or actual driving records. All vehicles travel 12,000 miles per year at $3.50 per gallon. The only scenario input that changes is the share of city driving.
+
+```{r}
+annual_miles <- 12000
+fuel_price <- 3.50
+
+scenarios <- tibble(
+  scenario = c("Highway-heavy", "Mixed", "City-heavy"),
+  city_share = c(0.20, 0.50, 0.80)
+) %>%
+  mutate(highway_share = 1 - city_share)
+
+scenarios %>%
+  transmute(
+    Scenario = scenario,
+    `City miles` = percent(city_share),
+    `Highway miles` = percent(highway_share)
+  ) %>%
+  kable(caption = "Illustrative annual driving scenarios")
+```
+
+## 3. Expand vehicle data with cross_join()
+
+Unlike a standard join using a matching key, `cross_join()` pairs every configuration with every driving scenario. This creates three observations per eligible vehicle and makes a sensitivity analysis possible without repeating the calculation manually.
+
+```{r}
+vehicle_scenarios <- vehicles %>%
+  cross_join(scenarios) %>%
+  mutate(
+    city_miles = annual_miles * city_share,
+    highway_miles = annual_miles * highway_share,
+    city_gallons = city_miles / cty,
+    highway_gallons = highway_miles / hwy,
+    annual_gallons = city_gallons + highway_gallons,
+    effective_mpg = annual_miles / annual_gallons,
+    annual_cost = annual_gallons * fuel_price
+  )
+
+# Validate the join and the calculated fuel consumption.
+stopifnot(
+  nrow(vehicle_scenarios) == nrow(vehicles) * nrow(scenarios),
+  all(vehicle_scenarios$annual_gallons > 0)
+)
+
+vehicle_scenarios %>%
+  select(manufacturer, model, year, scenario,
+         effective_mpg, annual_gallons, annual_cost) %>%
+  slice_head(n = 9) %>%
+  kable(digits = 2, caption = "Example vehicle and scenario combinations")
+```
+
+Fuel used is calculated separately for city and highway miles and then added. This is more appropriate than averaging the city and highway MPG ratings directly because MPG represents miles traveled per gallon, whereas the cost calculation depends on gallons consumed.
+
+## 4. Summarize annual fuel costs by class
+
+The configurations are grouped by vehicle class and driving scenario. I use the median cost to describe a typical configuration within each group, along with the number of eligible configurations.
+
+```{r}
+cost_summary <- vehicle_scenarios %>%
+  group_by(class, scenario) %>%
+  summarise(
+    configurations = n(),
+    median_gallons = median(annual_gallons),
+    median_cost = median(annual_cost),
+    .groups = "drop"
+  )
+
+cost_summary %>%
+  arrange(class, median_cost) %>%
+  transmute(
+    Class = class,
+    Scenario = scenario,
+    Configurations = configurations,
+    `Median gallons` = round(median_gallons, 1),
+    `Median annual cost` = dollar(median_cost)
+  ) %>%
+  kable(caption = "Estimated median annual fuel cost by class and scenario")
+```
+
+```{r}
+#| fig-width: 9
+#| fig-height: 5.5
+#| fig-cap: "Estimated annual fuel cost across vehicle classes and driving patterns."
+cost_summary %>%
+  mutate(scenario = factor(scenario, levels = scenarios$scenario)) %>%
+  ggplot(aes(x = class, y = median_cost, fill = scenario)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.72) +
+  scale_y_continuous(labels = label_dollar()) +
+  scale_fill_manual(values = c("#3478A3", "#E9A23B", "#B65A50")) +
+  labs(title = "How city driving changes estimated fuel costs",
+       subtitle = "12,000 miles per year; illustrative price of $3.50 per gallon",
+       x = NULL, y = "Median annual fuel cost", fill = "Driving pattern") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom",
+        axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+## 5. Compare scenarios with pivot_wider()
+
+The summary currently has one row per vehicle class and scenario. Using `pivot_wider()`, I place the scenario estimates side by side and calculate the additional annual cost of city-heavy driving relative to highway-heavy driving.
+
+```{r}
+cost_comparison <- cost_summary %>%
+  select(class, scenario, median_cost) %>%
+  pivot_wider(names_from = scenario, values_from = median_cost) %>%
+  mutate(
+    extra_city_cost = `City-heavy` - `Highway-heavy`
+  ) %>%
+  select(class, `Highway-heavy`, Mixed, `City-heavy`, extra_city_cost) %>%
+  arrange(desc(extra_city_cost))
+
+cost_comparison %>%
+  mutate(across(-class, dollar)) %>%
+  kable(col.names = c("Vehicle class", "Highway-heavy", "Mixed", "City-heavy",
+                      "Additional city-heavy cost"),
+        caption = "Fuel cost sensitivity by vehicle class")
+```
+
+For my family vehicle search, I specifically compare the minivan and SUV categories.
+
+```{r}
+family_comparison <- cost_comparison %>%
+  filter(class %in% c("Minivan", "SUV")) %>%
+  select(class, `Highway-heavy`, Mixed, `City-heavy`, extra_city_cost)
+
+family_comparison %>%
+  mutate(across(-class, dollar)) %>%
+  kable(col.names = c("Class", "Highway-heavy", "Mixed", "City-heavy",
+                      "Additional city-heavy cost"),
+        caption = "Minivan versus SUV fuel cost estimates")
+```
+
+## Findings and limitations
+
+Under the assumptions used in this extension, the estimated median annual fuel cost for a minivan in the mixed driving scenario is `r dollar(family_comparison$Mixed[family_comparison$class == "Minivan"])`, compared with `r dollar(family_comparison$Mixed[family_comparison$class == "SUV"])` for an SUV.
+
+Switching from the highway-heavy scenario to the city-heavy scenario changes the estimated median annual minivan fuel cost by `r dollar(family_comparison$extra_city_cost[family_comparison$class == "Minivan"])`. These calculations illustrate how driving patterns can matter when comparing vehicles, in addition to the published MPG ratings.
+
+The estimates are based on historical vehicle configurations and hypothetical inputs. They are not forecasts for current models or actual fuel expenditures. The median treats every included configuration equally and is not weighted by sales or ownership. Maintenance, insurance, purchase price, traffic, weather and real-world driving conditions are outside the scope of this analysis.
+
+## New Tidyverse techniques
+
+| Function | Contribution to the extension |
+|---|---|
+| `dplyr::cross_join()` | Creates every vehicle-scenario pair without a shared key. |
+| `dplyr::mutate()` | Calculates weighted fuel consumption, effective MPG and cost. |
+| `dplyr::group_by()` and `summarise()` | Compares median costs across classes and scenarios. |
+| `tidyr::pivot_wider()` | Places scenario costs side by side and enables direct subtraction. |
+| `dplyr::across()` | Formats all monetary columns together for presentation. |
+| `ggplot2::geom_col()` | Visualizes differences between driving scenarios. |
+
+## References
+
+- Romero, Patricio. [Exploring Vehicle Fuel Efficiency with Tidyverse](https://github.com/DW8888/fall2027-data607-tidyverse-assignment/blob/main/vehicle_fuel_efficiency_tidyverse.qmd). Original DATA 607 CREATE vignette.
+- ggplot2. [Fuel economy data for 1999 and 2008](https://ggplot2.tidyverse.org/reference/mpg.html).
+- dplyr. [Cross joins](https://dplyr.tidyverse.org/reference/cross_join.html).
+- tidyr. [Pivot data from long to wide](https://tidyr.tidyverse.org/reference/pivot_wider.html).
+
+## AI acknowledgment
+
+I used OpenAI ChatGPT to assist in developing the extension, drafting annotated R code, and organizing the explanations. The original vignette and the dataset are credited above. The added analysis is based on clearly stated hypothetical annual mileage, fuel price, and driving scenarios.
