@@ -1,0 +1,209 @@
+---
+title: "Student Performance: A Reproducible Tidyverse Vignette"
+author: "Reginald Dorcely"
+date: "2026-12-22"
+format:
+  html:
+    toc: true
+    code-fold: false
+    theme: cosmo
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Learning goals
+
+This vignette illustrates **dplyr** (`filter`, `mutate`, `case_when`, `group_by`, `summarise`, `across`, `count`, `arrange`), **tidyr** (`pivot_longer`), **ggplot2** (`ggplot`, `geom_col`, `geom_point`, `facet_wrap`) and **forcats** (`fct_reorder`) through a reproducible student performance example. We will explore associations between study time, absences, and final mathematics grades. These are descriptive relationships, **not causal effects**.
+
+## Data source and reproducibility
+
+We use `student-mat.csv` from the **UCI Student Performance** dataset, originally collected from Portuguese secondary schools. UCI describes the dataset and its conditions of use here: <https://archive.ics.uci.edu/dataset/320/student+performance>. The data include students' attributes, study time, absences, and period grades G1, G2, and G3. The vignette downloads the official UCI ZIP file at render time and reads the semicolon-separated CSV directly from the archive, so no local input file or Kaggle account is needed. **Internet access is necessary on the first render.**
+
+**Reference:** Cortez, P., & Silva, A. (2008). *Using data mining to predict secondary school student performance*. Proceedings of FUture BUsiness TEChnology (FUBUTEC 2008), 5–12. Dataset distributed by UCI Machine Learning Repository.
+
+## 1. Set up packages
+
+Install `tidyverse` in the RStudio Console once (`install.packages("tidyverse")`). Do not install packages inside the document each time it renders.
+
+```{r}
+#| label: setup
+library(tidyverse)
+```
+
+## 2. Import and inspect the source data
+
+`readr::read_delim()` handles the semicolon separator. The following code downloads the official ZIP to a temporary directory; because we extract only the desired file, it does not write into your current project folder.
+
+```{r}
+#| label: import
+source_url <- "https://archive.ics.uci.edu/static/public/320/student+performance.zip"
+zip_path <- tempfile(fileext = ".zip")
+download.file(source_url, zip_path, mode = "wb", quiet = TRUE)
+
+# UCI ZIP stores this CSV inside student.zip, a nested ZIP archive.
+inner_zip <- tempfile(fileext = ".zip")
+outer_dir <- tempfile(pattern = "uci_outer_")
+dir.create(outer_dir)
+unzip(zip_path, files = "student.zip", exdir = outer_dir)
+stopifnot(file.exists(file.path(outer_dir, "student.zip")))
+stopifnot(file.copy(file.path(outer_dir, "student.zip"), inner_zip))
+inner_dir <- tempfile(pattern = "uci_inner_")
+dir.create(inner_dir)
+unzip(inner_zip, files = "student-mat.csv", exdir = inner_dir)
+stopifnot(file.exists(file.path(inner_dir, "student-mat.csv")))
+
+students_raw <- readr::read_delim(
+  file.path(inner_dir, "student-mat.csv"),
+  delim = ";", show_col_types = FALSE
+)
+stopifnot(all(c("studytime", "absences", "G1", "G2", "G3", "sex", "school") %in% names(students_raw)))
+glimpse(students_raw)
+```
+
+## 3. Clean and engineer variables with `mutate()` and `case_when()`
+
+The original `studytime` scale is ordinal: 1 = less than 2 hours weekly; 2 = 2–5 hours; 3 = 5–10 hours; 4 = more than 10 hours. Final grade `G3` ranges from 0 to 20. We label the categories and derive a **descriptive** pass indicator using a threshold of 10; this is a convention for this example, not a prediction.
+
+```{r}
+#| label: clean
+students <- students_raw |>
+  transmute(
+    school, sex,
+    studytime = as.integer(studytime),
+    study_hours = case_when(
+      studytime == 1 ~ "<2 hours",
+      studytime == 2 ~ "2-5 hours",
+      studytime == 3 ~ "5-10 hours",
+      studytime == 4 ~ ">10 hours",
+      TRUE ~ NA_character_
+    ),
+    absences = as.numeric(absences),
+    first_grade = as.numeric(G1),
+    second_grade = as.numeric(G2),
+    final_grade = as.numeric(G3),
+    passed = final_grade >= 10
+  ) |>
+  mutate(
+    study_hours = factor(study_hours,
+      levels = c("<2 hours", "2-5 hours", "5-10 hours", ">10 hours")),
+    attendance_band = case_when(
+      absences == 0 ~ "No absences",
+      absences <= 5 ~ "1-5 absences",
+      absences > 5 ~ "6+ absences",
+      TRUE ~ NA_character_
+    )
+  )
+stopifnot(nrow(students) > 0, all(students$final_grade >= 0 & students$final_grade <= 20, na.rm = TRUE))
+head(students)
+```
+
+## 4. Summarize by group with `group_by()` and `summarise()`
+
+Summaries include sample size, mean and median final grade, mean absences, and the percentage meeting the example pass threshold. `na.rm = TRUE` ensures missing grade values will not distort the aggregates; results should be treated cautiously for small groups.
+
+```{r}
+#| label: summary
+study_summary <- students |>
+  filter(!is.na(study_hours), !is.na(final_grade)) |>
+  group_by(study_hours) |>
+  summarise(
+    n = n(),
+    mean_final = mean(final_grade),
+    median_final = median(final_grade),
+    mean_absences = mean(absences, na.rm = TRUE),
+    pass_percent = 100 * mean(passed),
+    .groups = "drop"
+  ) |>
+  arrange(study_hours)
+knitr::kable(study_summary, digits = 2,
+             caption = "Descriptive final grades by weekly study-time group")
+```
+
+## 5. Use `pivot_longer()` to prepare repeated grades for plotting
+
+Student records include separate first-period, second-period, and final-grade columns. `pivot_longer()` makes a single `period` column and a single `grade` column, creating a tidy format suitable for grouped summaries and plots.
+
+```{r}
+#| label: reshape
+grades_long <- students |>
+  select(school, sex, study_hours, first_grade, second_grade, final_grade) |>
+  pivot_longer(
+    cols = c(first_grade, second_grade, final_grade),
+    names_to = "period",
+    values_to = "grade"
+  ) |>
+  mutate(period = factor(period,
+    levels = c("first_grade", "second_grade", "final_grade"),
+    labels = c("Period 1", "Period 2", "Final")))
+
+period_summary <- grades_long |>
+  group_by(study_hours, period) |>
+  summarise(mean_grade = mean(grade, na.rm = TRUE), .groups = "drop")
+knitr::kable(head(period_summary, 12), digits = 2)
+```
+
+## 6. Visualize patterns with `ggplot2`
+
+A bar chart displays mean final grade. The y-axis begins at zero so bar lengths are not misleading. Mean values hide within-group variation; do not infer an individual student's grade from the group mean.
+
+```{r}
+#| label: plot-study
+#| fig-cap: "Mean final mathematics grade by reported weekly study time."
+ggplot(study_summary, aes(x = study_hours, y = mean_final)) +
+  geom_col(fill = "grey55") +
+  geom_text(aes(label = round(mean_final, 1)), vjust = -0.4, size = 3.5) +
+  scale_y_continuous(limits = c(0, 20), breaks = seq(0, 20, 5)) +
+  labs(x = "Weekly study time", y = "Mean final grade (0-20)") +
+  theme_minimal()
+```
+
+Reshaping makes it straightforward to compare grade periods in panels.
+
+```{r}
+#| label: plot-period
+#| fig-cap: "Average grades at three assessment periods, grouped by study-time category."
+ggplot(period_summary, aes(x = period, y = mean_grade, group = study_hours)) +
+  geom_point(size = 2) +
+  geom_line() +
+  facet_wrap(~ study_hours) +
+  coord_cartesian(ylim = c(0, 20)) +
+  labs(x = "Assessment period", y = "Mean grade (0-20)") +
+  theme_minimal()
+```
+
+## 7. A second grouped comparison
+
+`count()` is a convenient shorthand for grouped frequency tables. We first summarize students by attendance band and final-grade outcome, then show the number of students in each group.
+
+```{r}
+#| label: counts
+attendance_counts <- students |>
+  filter(!is.na(attendance_band), !is.na(passed)) |>
+  count(attendance_band, passed, name = "students") |>
+  mutate(outcome = if_else(passed, "Grade >= 10", "Grade < 10"))
+knitr::kable(attendance_counts)
+```
+
+```{r}
+#| label: plot-attendance
+#| fig-cap: "Counts of students meeting the illustrative final-grade threshold by number of recorded absences."
+ggplot(attendance_counts,
+       aes(x = attendance_band, y = students, fill = outcome)) +
+  geom_col(position = "dodge") +
+  labs(x = "Recorded absences", y = "Number of students", fill = "Outcome") +
+  theme_minimal()
+```
+
+## 8. Interpreting and extending the vignette
+
+The charts provide **descriptive associations**, not evidence that additional study time causes higher grades or that absences cause failing. Study time is self-reported and coded in broad categories; attendance and grade relationships may be confounded by other student circumstances. The dataset concerns two Portuguese secondary schools rather than a representative sample of New York City or U.S. college students.
+
+**Suggested peer extension:** Compare math and Portuguese classes using the second supplied source file, taking care not to treat the datasets as uniquely identified students without verifying record linkage. Alternatively, use `tidyr::pivot_wider()` to reconstruct grade columns from the long-format table and compare the results with the original.
+
+## References
+
+- Cortez, P., & Silva, A. (2008). *Using data mining to predict secondary school student performance*. FUBUTEC 2008.
+- UCI Machine Learning Repository. *Student Performance*. <https://archive.ics.uci.edu/dataset/320/student+performance>.
+- Wickham, H., et al. (2019). Welcome to the tidyverse. *Journal of Open Source Software, 4*(43), 1686. <https://doi.org/10.21105/joss.01686>.
